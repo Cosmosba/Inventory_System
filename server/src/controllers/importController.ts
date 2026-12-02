@@ -29,6 +29,7 @@ import {
   listBatches,
   ImportBatchServiceError,
 } from "../services/importBatchService.js";
+import { validateBatch } from "../services/importValidationService.js";
 
 // ---------------------------------------------------------------------------
 // Schemas
@@ -362,4 +363,63 @@ export async function getBatchByIdHandler(req: Request, res: Response): Promise<
     }
     throw err;
   }
+}
+
+/**
+ * POST /api/imports/batches/:batchId/validate
+ *
+ * Runs read-only validation on an existing PENDING batch and returns a
+ * preview of which rows are valid and which contain issues.
+ *
+ * This endpoint makes NO writes to the database.  It can be called
+ * multiple times on the same PENDING batch; each call returns a fresh
+ * result.  Row statuses, batch counters, batch status, audit records and
+ * sequence numbers are never modified.
+ *
+ * Requires: imports.execute permission.
+ */
+export async function validateBatchHandler(req: Request, res: Response): Promise<void> {
+  const parsed = batchIdParamSchema.safeParse(req.params);
+  if (!parsed.success) {
+    res.status(400).json({
+      success: false,
+      message: "Validation failed",
+      errors:  parsed.error.flatten().fieldErrors,
+    });
+    return;
+  }
+
+  let batch;
+  try {
+    batch = await getBatchById(parsed.data.batchId);
+  } catch (err) {
+    if (err instanceof ImportBatchServiceError && err.code === "BATCH_NOT_FOUND") {
+      res.status(404).json({ success: false, message: err.message });
+      return;
+    }
+    throw err;
+  }
+
+  if (batch.status !== "PENDING") {
+    res.status(409).json({
+      success: false,
+      code:    "BATCH_NOT_IN_PENDING_STATE",
+      message: `Batch is in ${batch.status} state. Only PENDING batches can be validated.`,
+    });
+    return;
+  }
+
+  const preview = await validateBatch(
+    batch.id,
+    batch.entityType,
+    batch.fileName,
+    batch.rows
+  );
+
+  if (preview.status === "HEADER_ERROR") {
+    res.status(422).json({ success: false, code: "HEADER_ERROR", data: preview });
+    return;
+  }
+
+  res.status(200).json({ success: true, data: preview });
 }

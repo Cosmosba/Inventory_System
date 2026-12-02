@@ -36,6 +36,7 @@ import {
   createBatchHandler,
   listBatchesHandler,
   getBatchByIdHandler,
+  validateBatchHandler,
 } from "../controllers/importController.js";
 
 const router = Router();
@@ -97,6 +98,15 @@ router.get(
   requirePasswordChanged,
   requirePermission("imports.view"),
   getBatchByIdHandler
+);
+
+// Validate a PENDING batch (read-only preview)
+router.post(
+  "/batches/:batchId/validate",
+  requireAuth,
+  requirePasswordChanged,
+  requirePermission("imports.execute"),
+  validateBatchHandler
 );
 
 export default router;
