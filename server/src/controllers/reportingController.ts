@@ -1,5 +1,5 @@
 /**
- * Reporting Controller — Stage 5.8.1 + 5.8.2 + 5.8.3 + 5.8.4
+ * Reporting Controller — Stage 5.8.1 + 5.8.2 + 5.8.3 + 5.8.4 + 5.8.5
  *
  * Handles:
  *   GET /api/reports/assets/summary                  — total, status and condition breakdown
@@ -17,6 +17,7 @@
  *   GET /api/reports/maintenance/summary             — status breakdown, repair cost, avg resolution
  *   GET /api/reports/maintenance/workload            — open counts by status and technician
  *   GET /api/reports/assets/:assetId/lifecycle       — per-asset chronological event timeline
+ *   GET /api/reports/dashboard                       — consolidated dashboard metrics
  */
 
 import type { Request, Response } from "express";
@@ -37,6 +38,7 @@ import {
   getMaintenanceSummary,
   getMaintenanceWorkload,
   getAssetLifecycle,
+  getDashboardMetrics,
 } from "../services/reportingService.js";
 
 // ---------------------------------------------------------------------------
@@ -411,4 +413,39 @@ export async function getAssetLifecycleHandler(
   }
 
   res.status(200).json({ success: true, data: result });
+}
+
+// ---------------------------------------------------------------------------
+// Stage 5.8.5 — Dashboard metrics
+// ---------------------------------------------------------------------------
+
+/**
+ * GET /api/reports/dashboard
+ *
+ * Returns a consolidated, dashboard-ready snapshot.
+ * Optional query parameters: dateFrom, dateTo (YYYY-MM-DD).
+ *
+ * Current-state metrics (assets totals and groupings, stock summary,
+ * open assignments, maintenance workload, outstanding purchases,
+ * expiring warranties) are unaffected by the date window.
+ *
+ * Dated-activity metrics (assignments created/returned, maintenance
+ * summary by reportedDate, purchase summary by purchaseDate) use the
+ * window when supplied.
+ */
+export async function getDashboardHandler(
+  req: Request,
+  res: Response
+): Promise<void> {
+  const parsed = dateRangeQuerySchema.safeParse(req.query);
+  if (!parsed.success) {
+    res.status(400).json({
+      success: false,
+      message: "Validation failed",
+      errors: parsed.error.flatten().fieldErrors,
+    });
+    return;
+  }
+  const dashboard = await getDashboardMetrics(parsed.data);
+  res.status(200).json({ success: true, data: dashboard });
 }

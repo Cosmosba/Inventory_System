@@ -1,5 +1,5 @@
 /**
- * Reporting Service — Stage 5.8.1 + 5.8.2 + 5.8.3 + 5.8.4
+ * Reporting Service — Stage 5.8.1 + 5.8.2 + 5.8.3 + 5.8.4 + 5.8.5
  *
  * Asset inventory reporting (5.8.1):
  *   summary, groupings, expiring warranties, partial value summary.
@@ -13,6 +13,10 @@
  *
  * Asset lifecycle reporting (5.8.4):
  *   per-asset chronological event timeline.
+ *
+ * Dashboard metrics (5.8.5):
+ *   consolidated dashboard-ready response composed from the above
+ *   using parallel aggregations.
  *
  * Query strategy:
  *   - Enum breakdowns use prisma.*.groupBy — single aggregation query per dimension.
@@ -1248,5 +1252,221 @@ export async function getAssetLifecycle(
     page,
     pageSize,
     totalPages: Math.ceil(total / pageSize),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Stage 5.8.5 — Dashboard metrics
+// ---------------------------------------------------------------------------
+
+/**
+ * Default warranty-expiry window (days) used by the dashboard card.
+ * Matches the default used by GET /api/reports/assets/expiring-warranties.
+ */
+export const DASHBOARD_WARRANTY_WINDOW_DAYS = 30;
+
+export interface DashboardExpiringWarranties {
+  windowDays: number;
+  count: number;
+}
+
+export interface DashboardAssetsOverview {
+  total: number;
+  byStatus: AssetStatusCount[];
+  byCondition: AssetConditionCount[];
+  byCategory: AssetsByCategoryItem[];
+  byDepartment: AssetsByDepartmentItem[];
+  expiringWarranties: DashboardExpiringWarranties;
+  value: AssetValueSummary;
+}
+
+export interface DashboardStockOverview {
+  totalItems: number;
+  totalQuantity: number;
+  lowStockItems: number;
+  outOfStockItems: number;
+}
+
+export interface DashboardAssignmentsOverview {
+  openAssignments: number;
+  assignmentsCreated: number;
+  assignmentsReturned: number;
+  totalActivity: number;
+}
+
+export interface DashboardMaintenanceOverview {
+  total: number;
+  byStatus: MaintenanceStatusCount[];
+  totalRepairCost: string;
+  recordsWithCost: number;
+  avgResolutionHours: number | null;
+  workload: MaintenanceWorkload;
+}
+
+export interface DashboardOutstandingPurchases {
+  /** Distinct CONFIRMED purchases with at least one outstanding item. */
+  purchaseCount: number;
+  /** Total outstanding purchase-item rows across those purchases. */
+  outstandingLineCount: number;
+  /** Sum of (quantity - quantityReceived) across outstanding items. */
+  outstandingQuantity: number;
+}
+
+export interface DashboardPurchasesOverview {
+  byStatus: PurchaseStatusSummaryItem[];
+  outstanding: DashboardOutstandingPurchases;
+}
+
+export interface DashboardPeriod {
+  dateFrom: string | null;
+  dateTo: string | null;
+}
+
+export interface DashboardMetrics {
+  /** ISO-8601 timestamp when this snapshot was assembled. */
+  generatedAt: string;
+  /** The period applied to date-filtered metrics. Nulls when omitted. */
+  period: DashboardPeriod;
+  assets: DashboardAssetsOverview;
+  stock: DashboardStockOverview;
+  assignments: DashboardAssignmentsOverview;
+  maintenance: DashboardMaintenanceOverview;
+  purchases: DashboardPurchasesOverview;
+}
+
+export interface GetDashboardMetricsInput extends DateRangeInput {}
+
+/**
+ * Count-only variant of getAssetsWithExpiringWarranties for the dashboard.
+ * Applies the same window semantics: today (UTC) inclusive through
+ * today + days (UTC) inclusive. Already-expired and null warranty dates
+ * are excluded.
+ */
+async function getExpiringWarrantyCount(days: number): Promise<number> {
+  const now = new Date();
+  const todayUtc = new Date(
+    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
+  );
+  const upperBound = new Date(todayUtc);
+  upperBound.setUTCDate(upperBound.getUTCDate() + days + 1);
+
+  return prisma.asset.count({
+    where: { warrantyExpiryDate: { gte: todayUtc, lt: upperBound } },
+  });
+}
+
+/**
+ * Current-state outstanding-purchases summary — always all-time, never
+ * affected by a date filter. Returns compact totals suitable for a
+ * dashboard card without paging through purchase rows.
+ */
+async function getOutstandingPurchasesSummary(): Promise<DashboardOutstandingPurchases> {
+  const [lineAggregate, distinctPurchases] = await Promise.all([
+    prisma.purchaseItem.aggregate({
+      where: {
+        purchase: { status: "CONFIRMED" },
+        quantityReceived: { lt: prisma.purchaseItem.fields.quantity },
+      },
+      _count: { _all: true },
+      _sum: { quantity: true, quantityReceived: true },
+    }),
+    prisma.purchase.count({
+      where: {
+        status: "CONFIRMED",
+        purchaseItems: {
+          some: {
+            quantityReceived: { lt: prisma.purchaseItem.fields.quantity },
+          },
+        },
+      },
+    }),
+  ]);
+
+  const totalQuantity = lineAggregate._sum.quantity ?? 0;
+  const totalReceived = lineAggregate._sum.quantityReceived ?? 0;
+
+  return {
+    purchaseCount: distinctPurchases,
+    outstandingLineCount: lineAggregate._count._all,
+    outstandingQuantity: totalQuantity - totalReceived,
+  };
+}
+
+/**
+ * Builds a consolidated, dashboard-ready snapshot from the existing
+ * reporting primitives. All independent aggregations run in parallel.
+ *
+ * Date-filter semantics (dateFrom/dateTo in YYYY-MM-DD):
+ *   - Current-state metrics (asset counts, stock summary, open
+ *     assignments, maintenance workload, outstanding purchases,
+ *     expiring warranties) are always unaffected by the window.
+ *   - Dated-activity metrics (assignments created/returned,
+ *     maintenance summary by reportedDate, purchase summary by
+ *     purchaseDate) use the window when supplied.
+ *
+ * Decimal values are serialised as strings; see the primitive services
+ * for the exact fields affected.
+ */
+export async function getDashboardMetrics(
+  input: GetDashboardMetricsInput
+): Promise<DashboardMetrics> {
+  const [
+    assetSummary,
+    assetsByCategory,
+    assetsByDepartment,
+    assetValue,
+    expiringCount,
+    stockSummary,
+    assignmentSummary,
+    maintenanceSummary,
+    maintenanceWorkload,
+    purchaseSummary,
+    outstandingPurchases,
+  ] = await Promise.all([
+    getAssetSummary(),
+    getAssetsByCategory(),
+    getAssetsByDepartment(),
+    getAssetValueSummary(),
+    getExpiringWarrantyCount(DASHBOARD_WARRANTY_WINDOW_DAYS),
+    getStockSummary(),
+    getAssignmentSummary({ dateFrom: input.dateFrom, dateTo: input.dateTo }),
+    getMaintenanceSummary({ dateFrom: input.dateFrom, dateTo: input.dateTo }),
+    getMaintenanceWorkload(),
+    getPurchaseSummary({ dateFrom: input.dateFrom, dateTo: input.dateTo }),
+    getOutstandingPurchasesSummary(),
+  ]);
+
+  return {
+    generatedAt: new Date().toISOString(),
+    period: {
+      dateFrom: input.dateFrom ?? null,
+      dateTo: input.dateTo ?? null,
+    },
+    assets: {
+      total: assetSummary.total,
+      byStatus: assetSummary.byStatus,
+      byCondition: assetSummary.byCondition,
+      byCategory: assetsByCategory,
+      byDepartment: assetsByDepartment,
+      expiringWarranties: {
+        windowDays: DASHBOARD_WARRANTY_WINDOW_DAYS,
+        count: expiringCount,
+      },
+      value: assetValue,
+    },
+    stock: stockSummary,
+    assignments: assignmentSummary,
+    maintenance: {
+      total: maintenanceSummary.total,
+      byStatus: maintenanceSummary.byStatus,
+      totalRepairCost: maintenanceSummary.totalRepairCost,
+      recordsWithCost: maintenanceSummary.recordsWithCost,
+      avgResolutionHours: maintenanceSummary.avgResolutionHours,
+      workload: maintenanceWorkload,
+    },
+    purchases: {
+      byStatus: purchaseSummary.byStatus,
+      outstanding: outstandingPurchases,
+    },
   };
 }

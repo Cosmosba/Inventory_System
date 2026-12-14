@@ -1,10 +1,13 @@
 /**
- * Reports Routes — Stage 5.8.1 + 5.8.2 + 5.8.3 + 5.8.4
+ * Reports Routes — Stage 5.8.1 + 5.8.2 + 5.8.3 + 5.8.4 + 5.8.5 + 5.8.6
  *
  * Base path: /api/reports  (mounted in app.ts)
  *
- * All endpoints require:
+ * Reporting endpoints require:
  *   requireAuth → requirePasswordChanged → requirePermission("reports.view")
+ *
+ * Export endpoints require:
+ *   requireAuth → requirePasswordChanged → requirePermission("reports.export")
  *
  * Routes
  * ------
@@ -23,6 +26,8 @@
  *   GET /assignments/summary         — open, created, returned, total activity
  *   GET /maintenance/summary         — status breakdown, repair cost, avg resolution
  *   GET /maintenance/workload        — open counts by status and technician
+ *   GET /dashboard                   — consolidated dashboard metrics
+ *   GET /exports/:reportType         — CSV or XLSX export (requires reports.export)
  */
 
 import { Router } from "express";
@@ -45,7 +50,9 @@ import {
   getMaintenanceSummaryHandler,
   getMaintenanceWorkloadHandler,
   getAssetLifecycleHandler,
+  getDashboardHandler,
 } from "../controllers/reportingController.js";
+import { getReportExportHandler } from "../controllers/reportingExportController.js";
 
 const router = Router();
 
@@ -169,6 +176,22 @@ router.get(
   requirePasswordChanged,
   requirePermission("reports.view"),
   getMaintenanceWorkloadHandler
+);
+
+router.get(
+  "/dashboard",
+  requireAuth,
+  requirePasswordChanged,
+  requirePermission("reports.view"),
+  getDashboardHandler
+);
+
+router.get(
+  "/exports/:reportType",
+  requireAuth,
+  requirePasswordChanged,
+  requirePermission("reports.export"),
+  getReportExportHandler
 );
 
 export default router;
