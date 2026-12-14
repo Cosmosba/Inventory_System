@@ -1,21 +1,26 @@
 /**
- * Reporting Service — Stage 5.8.1
+ * Reporting Service — Stage 5.8.1 + 5.8.2 + 5.8.3 + 5.8.4
  *
- * Asset inventory reporting: summary, groupings, expiring warranties,
- * and partial value summary.
+ * Asset inventory reporting (5.8.1):
+ *   summary, groupings, expiring warranties, partial value summary.
+ *
+ * Stock and purchase reporting (5.8.2):
+ *   stock summary, movement summary, purchase summary,
+ *   outstanding purchases, vendor purchase activity.
+ *
+ * Assignment and maintenance reporting (5.8.3):
+ *   assignment summary, maintenance summary, maintenance workload.
+ *
+ * Asset lifecycle reporting (5.8.4):
+ *   per-asset chronological event timeline.
  *
  * Query strategy:
- *   - Status and condition breakdowns use prisma.asset.groupBy — single
- *     aggregation query per dimension.
- *   - Category, department and location groupings use groupBy to get counts,
- *     then a single findMany to fetch names — two queries, no N+1.
- *   - Expiring warranties use a direct findMany with a date-range WHERE clause
- *     executed at the database level.
- *   - Value summary uses prisma.asset.aggregate for the SUM and a count query
- *     for coverage — two queries total.
- *
- * All status and condition values are enumerated explicitly so that zero-count
- * entries are included in summary responses even when no matching rows exist.
+ *   - Enum breakdowns use prisma.*.groupBy — single aggregation query per dimension.
+ *   - Groupings needing names use groupBy for counts + findMany for names (two queries, no N+1).
+ *   - Date filters are applied at the database level via WHERE clauses.
+ *   - Financial Decimal values are serialised with .toFixed(2) — never converted to float.
+ *   - All status/type enumerations are filled with zero-count entries so every
+ *     possible value is always present in the response.
  */
 
 import prisma from "../config/database.js";
@@ -47,8 +52,30 @@ const ALL_ASSET_CONDITIONS = [
   "DAMAGED",
 ] as const;
 
+const ALL_MOVEMENT_TYPES = [
+  "PURCHASE",
+  "ISSUE",
+  "RETURN",
+  "ADJUSTMENT",
+  "DISPOSAL",
+] as const;
+
+const ALL_PURCHASE_STATUSES = [
+  "DRAFT",
+  "CONFIRMED",
+  "RECEIVED",
+  "CANCELLED",
+] as const;
+
+const ALL_MAINTENANCE_STATUSES = [
+  "REPORTED",
+  "IN_PROGRESS",
+  "RESOLVED",
+  "CANCELLED",
+] as const;
+
 // ---------------------------------------------------------------------------
-// Return types
+// Return types — Assets (5.8.1)
 // ---------------------------------------------------------------------------
 
 export interface AssetStatusCount {
@@ -112,24 +139,167 @@ export interface AssetValueSummary {
 }
 
 // ---------------------------------------------------------------------------
+// Return types — Stock (5.8.2)
+// ---------------------------------------------------------------------------
+
+export interface StockSummary {
+  totalItems: number;
+  totalQuantity: number;
+  /**
+   * Items where currentQuantity <= minimumQuantity AND minimumQuantity > 0.
+   * Overlaps with outOfStockItems when currentQuantity=0 and minimumQuantity>0.
+   */
+  lowStockItems: number;
+  outOfStockItems: number;
+}
+
+export interface MovementTypeCount {
+  movementType: string;
+  totalQuantity: number;
+}
+
+export interface StockMovementSummary {
+  byType: MovementTypeCount[];
+}
+
+// ---------------------------------------------------------------------------
+// Return types — Purchases (5.8.2)
+// ---------------------------------------------------------------------------
+
+export interface PurchaseStatusSummaryItem {
+  status: string;
+  count: number;
+  totalValue: string;
+}
+
+export interface PurchaseSummary {
+  byStatus: PurchaseStatusSummaryItem[];
+}
+
+export interface OutstandingPurchaseItem {
+  purchaseItemId: string;
+  description: string;
+  quantity: number;
+  quantityReceived: number;
+  quantityOutstanding: number;
+}
+
+export interface OutstandingPurchase {
+  purchaseId: string;
+  referenceNumber: string;
+  vendorId: string;
+  vendorName: string;
+  purchaseDate: Date;
+  outstandingItems: OutstandingPurchaseItem[];
+}
+
+export interface VendorPurchaseActivityItem {
+  vendorId: string;
+  vendorName: string;
+  purchaseCount: number;
+  totalValue: string;
+}
+
+// ---------------------------------------------------------------------------
+// Return types — Assignments (5.8.3)
+// ---------------------------------------------------------------------------
+
+export interface AssignmentSummary {
+  /**
+   * Assignments where returnedAt IS NULL — always all-time, unaffected by date filter.
+   */
+  openAssignments: number;
+  /**
+   * Assignments created (assignedAt) within the date window, or all-time if no filter.
+   */
+  assignmentsCreated: number;
+  /**
+   * Assignments returned (returnedAt) within the date window, or all-time if no filter.
+   */
+  assignmentsReturned: number;
+  /** assignmentsCreated + assignmentsReturned for the period. */
+  totalActivity: number;
+}
+
+// ---------------------------------------------------------------------------
+// Return types — Maintenance (5.8.3)
+// ---------------------------------------------------------------------------
+
+export interface MaintenanceStatusCount {
+  status: string;
+  count: number;
+}
+
+export interface MaintenanceSummary {
+  total: number;
+  byStatus: MaintenanceStatusCount[];
+  totalRepairCost: string;
+  recordsWithCost: number;
+  /**
+   * Average resolution time in hours for RESOLVED records with both
+   * reportedDate and resolvedDate. Null when no qualifying records exist.
+   */
+  avgResolutionHours: number | null;
+}
+
+export interface TechnicianWorkloadItem {
+  technician: string | null;
+  openCount: number;
+}
+
+export interface MaintenanceWorkload {
+  totalOpen: number;
+  reportedCount: number;
+  inProgressCount: number;
+  byTechnician: TechnicianWorkloadItem[];
+}
+
+// ---------------------------------------------------------------------------
+// Shared date-filter helpers
+// ---------------------------------------------------------------------------
+
+export interface DateRangeInput {
+  dateFrom?: string; // YYYY-MM-DD
+  dateTo?: string;   // YYYY-MM-DD
+}
+
+export interface GetAssignmentSummaryInput extends DateRangeInput {}
+export interface GetMaintenanceSummaryInput extends DateRangeInput {}
+export interface GetStockMovementSummaryInput extends DateRangeInput {}
+export interface GetPurchaseSummaryInput extends DateRangeInput {}
+export interface GetVendorPurchaseActivityInput extends DateRangeInput {}
+
+/**
+ * Converts optional YYYY-MM-DD strings into a Prisma-compatible date filter.
+ *
+ * Boundary convention:
+ *   dateFrom — inclusive (>= start of that UTC day)
+ *   dateTo   — inclusive (< start of the day AFTER dateTo)
+ */
+function buildDateFilter(
+  dateFrom?: string,
+  dateTo?: string
+): { gte?: Date; lt?: Date } | undefined {
+  if (!dateFrom && !dateTo) return undefined;
+  const filter: { gte?: Date; lt?: Date } = {};
+  if (dateFrom) filter.gte = new Date(`${dateFrom}T00:00:00.000Z`);
+  if (dateTo) {
+    const upper = new Date(`${dateTo}T00:00:00.000Z`);
+    upper.setUTCDate(upper.getUTCDate() + 1);
+    filter.lt = upper;
+  }
+  return filter;
+}
+
+// ---------------------------------------------------------------------------
 // A. Asset summary
 // ---------------------------------------------------------------------------
 
-/**
- * Returns total asset count, counts by status, and counts by condition.
- * Zero-count statuses and conditions are always included.
- */
 export async function getAssetSummary(): Promise<AssetSummary> {
   const [total, statusGroups, conditionGroups] = await Promise.all([
     prisma.asset.count(),
-    prisma.asset.groupBy({
-      by: ["status"],
-      _count: { id: true },
-    }),
-    prisma.asset.groupBy({
-      by: ["condition"],
-      _count: { id: true },
-    }),
+    prisma.asset.groupBy({ by: ["status"], _count: { id: true } }),
+    prisma.asset.groupBy({ by: ["condition"], _count: { id: true } }),
   ]);
 
   const statusMap = new Map<string, number>();
@@ -155,10 +325,6 @@ export async function getAssetSummary(): Promise<AssetSummary> {
 // B. Assets by category
 // ---------------------------------------------------------------------------
 
-/**
- * Returns asset count per category, including only categories that have
- * at least one asset. Category names are resolved in a single follow-up query.
- */
 export async function getAssetsByCategory(): Promise<AssetsByCategoryItem[]> {
   const groups = await prisma.asset.groupBy({
     by: ["categoryId"],
@@ -187,11 +353,6 @@ export async function getAssetsByCategory(): Promise<AssetsByCategoryItem[]> {
 // C. Assets by department
 // ---------------------------------------------------------------------------
 
-/**
- * Returns current asset count per department.
- * Assets with no current department are grouped under
- * { departmentId: null, departmentName: null }.
- */
 export async function getAssetsByDepartment(): Promise<AssetsByDepartmentItem[]> {
   const groups = await prisma.asset.groupBy({
     by: ["currentDepartmentId"],
@@ -229,11 +390,6 @@ export async function getAssetsByDepartment(): Promise<AssetsByDepartmentItem[]>
 // D. Assets by location
 // ---------------------------------------------------------------------------
 
-/**
- * Returns current asset count per location.
- * Assets with no current location are grouped under
- * { locationId: null, locationName: null }.
- */
 export async function getAssetsByLocation(): Promise<AssetsByLocationItem[]> {
   const groups = await prisma.asset.groupBy({
     by: ["currentLocationId"],
@@ -277,19 +433,6 @@ export interface GetExpiringWarrantiesInput {
   pageSize?: number;
 }
 
-/**
- * Returns paginated assets whose warrantyExpiryDate falls within [today, today + days].
- *
- * Boundary behaviour:
- *   - "today" is the start of the current UTC day (00:00:00 UTC).
- *   - The upper bound is the end of the day `days` from today (exclusive lt on
- *     the day after the last included day), so an asset expiring exactly on
- *     the last day IS included.
- *   - Assets with warrantyExpiryDate < today (already expired) are excluded.
- *   - Assets with null warrantyExpiryDate are excluded.
- *
- * Results are ordered by warrantyExpiryDate ascending (soonest first).
- */
 export async function getAssetsWithExpiringWarranties(
   input: GetExpiringWarrantiesInput
 ): Promise<PaginationResult<ExpiringWarrantyAsset>> {
@@ -300,19 +443,15 @@ export async function getAssetsWithExpiringWarranties(
     Math.max(1, input.pageSize ?? PAGE_SIZE_DEFAULT)
   );
 
-  // Build date window at the database level
   const now = new Date();
   const todayUtc = new Date(
     Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
   );
   const upperBound = new Date(todayUtc);
-  upperBound.setUTCDate(upperBound.getUTCDate() + days + 1); // exclusive upper bound
+  upperBound.setUTCDate(upperBound.getUTCDate() + days + 1);
 
   const where = {
-    warrantyExpiryDate: {
-      gte: todayUtc,
-      lt: upperBound,
-    },
+    warrantyExpiryDate: { gte: todayUtc, lt: upperBound },
   };
 
   const [rows, total] = await prisma.$transaction([
@@ -357,13 +496,6 @@ export async function getAssetsWithExpiringWarranties(
 // F. Asset value summary
 // ---------------------------------------------------------------------------
 
-/**
- * Returns a partial asset value summary.
- *
- * IMPORTANT: Asset.purchaseCost is nullable. The totalValue reported here
- * covers only assets where purchaseCost IS NOT NULL. It must not be
- * presented as the total value of the entire inventory.
- */
 export async function getAssetValueSummary(): Promise<AssetValueSummary> {
   const [aggregate, totalAssets] = await Promise.all([
     prisma.asset.aggregate({
@@ -382,7 +514,739 @@ export async function getAssetValueSummary(): Promise<AssetValueSummary> {
     coveredAssets,
     totalAssets,
     uncoveredAssets: totalAssets - coveredAssets,
-    note:
-      "totalValue reflects only assets with a recorded purchaseCost and does not represent the full inventory value.",
+    note: "totalValue reflects only assets with a recorded purchaseCost and does not represent the full inventory value.",
+  };
+}
+
+// ---------------------------------------------------------------------------
+// G. Stock summary
+// ---------------------------------------------------------------------------
+
+export async function getStockSummary(): Promise<StockSummary> {
+  const [totalItems, totalQuantityAgg, lowStockItems, outOfStockItems] =
+    await Promise.all([
+      prisma.stockItem.count(),
+      prisma.stockItem.aggregate({ _sum: { currentQuantity: true } }),
+      prisma.stockItem.count({
+        where: {
+          minimumQuantity: { gt: 0 },
+          currentQuantity: { lte: prisma.stockItem.fields.minimumQuantity },
+        },
+      }),
+      prisma.stockItem.count({ where: { currentQuantity: 0 } }),
+    ]);
+
+  return {
+    totalItems,
+    totalQuantity: totalQuantityAgg._sum.currentQuantity ?? 0,
+    lowStockItems,
+    outOfStockItems,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// H. Stock movement summary
+// ---------------------------------------------------------------------------
+
+export async function getStockMovementSummary(
+  input: GetStockMovementSummaryInput
+): Promise<StockMovementSummary> {
+  const dateFilter = buildDateFilter(input.dateFrom, input.dateTo);
+  const where = dateFilter ? { createdAt: dateFilter } : {};
+
+  const groups = await prisma.stockMovement.groupBy({
+    by: ["movementType"],
+    where,
+    _sum: { quantity: true },
+  });
+
+  const sumMap = new Map<string, number>();
+  for (const g of groups) sumMap.set(g.movementType, g._sum.quantity ?? 0);
+
+  return {
+    byType: ALL_MOVEMENT_TYPES.map((t) => ({
+      movementType: t,
+      totalQuantity: sumMap.get(t) ?? 0,
+    })),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// I. Purchase summary
+// ---------------------------------------------------------------------------
+
+export async function getPurchaseSummary(
+  input: GetPurchaseSummaryInput
+): Promise<PurchaseSummary> {
+  const dateFilter = buildDateFilter(input.dateFrom, input.dateTo);
+  const where = dateFilter ? { purchaseDate: dateFilter } : {};
+
+  const groups = await prisma.purchase.groupBy({
+    by: ["status"],
+    where,
+    _count: { id: true },
+    _sum: { totalAmount: true },
+  });
+
+  const countMap = new Map<string, number>();
+  const valueMap = new Map<string, string>();
+  for (const g of groups) {
+    countMap.set(g.status, g._count.id);
+    valueMap.set(
+      g.status,
+      g._sum.totalAmount !== null ? g._sum.totalAmount.toFixed(2) : "0.00"
+    );
+  }
+
+  return {
+    byStatus: ALL_PURCHASE_STATUSES.map((s) => ({
+      status: s,
+      count: countMap.get(s) ?? 0,
+      totalValue: valueMap.get(s) ?? "0.00",
+    })),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// J. Outstanding purchases
+// ---------------------------------------------------------------------------
+
+export interface GetOutstandingPurchasesInput {
+  page?: number;
+  pageSize?: number;
+}
+
+export async function getOutstandingPurchases(
+  input: GetOutstandingPurchasesInput
+): Promise<PaginationResult<OutstandingPurchase>> {
+  const page = Math.max(1, input.page ?? 1);
+  const pageSize = Math.min(
+    PAGE_SIZE_MAX,
+    Math.max(1, input.pageSize ?? PAGE_SIZE_DEFAULT)
+  );
+
+  const where = {
+    status: "CONFIRMED" as const,
+    purchaseItems: {
+      some: {
+        quantityReceived: { lt: prisma.purchaseItem.fields.quantity },
+      },
+    },
+  };
+
+  const [rows, total] = await prisma.$transaction([
+    prisma.purchase.findMany({
+      where,
+      orderBy: { purchaseDate: "asc" },
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+      select: {
+        id: true,
+        referenceNumber: true,
+        vendorId: true,
+        purchaseDate: true,
+        vendor: { select: { name: true } },
+        purchaseItems: {
+          where: {
+            quantityReceived: { lt: prisma.purchaseItem.fields.quantity },
+          },
+          select: {
+            id: true,
+            description: true,
+            quantity: true,
+            quantityReceived: true,
+          },
+        },
+      },
+    }),
+    prisma.purchase.count({ where }),
+  ]);
+
+  const items: OutstandingPurchase[] = rows.map((r) => ({
+    purchaseId: r.id,
+    referenceNumber: r.referenceNumber,
+    vendorId: r.vendorId,
+    vendorName: r.vendor.name,
+    purchaseDate: r.purchaseDate,
+    outstandingItems: r.purchaseItems.map((pi) => ({
+      purchaseItemId: pi.id,
+      description: pi.description,
+      quantity: pi.quantity,
+      quantityReceived: pi.quantityReceived,
+      quantityOutstanding: pi.quantity - pi.quantityReceived,
+    })),
+  }));
+
+  return buildPaginationResult(items, total, page, pageSize);
+}
+
+// ---------------------------------------------------------------------------
+// K. Vendor purchase activity
+// ---------------------------------------------------------------------------
+
+export async function getVendorPurchaseActivity(
+  input: GetVendorPurchaseActivityInput
+): Promise<VendorPurchaseActivityItem[]> {
+  const dateFilter = buildDateFilter(input.dateFrom, input.dateTo);
+  const where = dateFilter ? { purchaseDate: dateFilter } : {};
+
+  const groups = await prisma.purchase.groupBy({
+    by: ["vendorId"],
+    where,
+    _count: { id: true },
+    _sum: { totalAmount: true },
+    orderBy: { _sum: { totalAmount: "desc" } },
+  });
+
+  if (groups.length === 0) return [];
+
+  const vendorIds = groups.map((g) => g.vendorId);
+  const vendors = await prisma.vendor.findMany({
+    where: { id: { in: vendorIds } },
+    select: { id: true, name: true },
+  });
+
+  const nameMap = new Map(vendors.map((v) => [v.id, v.name]));
+
+  return groups.map((g) => ({
+    vendorId: g.vendorId,
+    vendorName: nameMap.get(g.vendorId) ?? g.vendorId,
+    purchaseCount: g._count.id,
+    totalValue:
+      g._sum.totalAmount !== null ? g._sum.totalAmount.toFixed(2) : "0.00",
+  }));
+}
+
+// ---------------------------------------------------------------------------
+// L. Assignment summary
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns assignment activity summary.
+ *
+ * Date filter behaviour:
+ *   - openAssignments: always all-time (returnedAt IS NULL, unaffected by window).
+ *   - assignmentsCreated: filtered by AssetAssignment.assignedAt (Timestamptz).
+ *   - assignmentsReturned: filtered by AssetAssignment.returnedAt (Timestamptz).
+ *
+ * When no date range is supplied:
+ *   - assignmentsCreated = all-time total assignments.
+ *   - assignmentsReturned = all-time returned assignments (returnedAt IS NOT NULL).
+ */
+export async function getAssignmentSummary(
+  input: GetAssignmentSummaryInput
+): Promise<AssignmentSummary> {
+  const dateFilter = buildDateFilter(input.dateFrom, input.dateTo);
+
+  const [openAssignments, assignmentsCreated, assignmentsReturned] =
+    await Promise.all([
+      prisma.assetAssignment.count({ where: { returnedAt: null } }),
+      prisma.assetAssignment.count(
+        dateFilter ? { where: { assignedAt: dateFilter } } : undefined
+      ),
+      dateFilter
+        ? prisma.assetAssignment.count({ where: { returnedAt: dateFilter } })
+        : prisma.assetAssignment.count({ where: { NOT: { returnedAt: null } } }),
+    ]);
+
+  return {
+    openAssignments,
+    assignmentsCreated,
+    assignmentsReturned,
+    totalActivity: assignmentsCreated + assignmentsReturned,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// M. Maintenance summary
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns maintenance record summary.
+ *
+ * Date filter applies to MaintenanceRecord.reportedDate (Date field) —
+ * the primary event date, always present on every record.
+ *
+ * avgResolutionHours:
+ *   - Only RESOLVED records with both reportedDate and resolvedDate are used.
+ *   - resolvedDate is a Date column (no time component); resolution time is
+ *     measured in whole days converted to hours.
+ *   - Null when no qualifying records exist in the filtered set.
+ */
+export async function getMaintenanceSummary(
+  input: GetMaintenanceSummaryInput
+): Promise<MaintenanceSummary> {
+  const dateFilter = buildDateFilter(input.dateFrom, input.dateTo);
+  const baseWhere = dateFilter ? { reportedDate: dateFilter } : {};
+
+  const [total, statusGroups, costAggregate, resolvedRecords] =
+    await Promise.all([
+      prisma.maintenanceRecord.count({ where: baseWhere }),
+      prisma.maintenanceRecord.groupBy({
+        by: ["status"],
+        where: baseWhere,
+        _count: { _all: true },
+      }),
+      prisma.maintenanceRecord.aggregate({
+        where: { ...baseWhere, repairCost: { not: null } },
+        _sum: { repairCost: true },
+        _count: { repairCost: true },
+      }),
+      prisma.maintenanceRecord.findMany({
+        where: {
+          ...baseWhere,
+          status: "RESOLVED",
+          resolvedDate: { not: null },
+        },
+        select: { reportedDate: true, resolvedDate: true },
+      }),
+    ]);
+
+  const statusMap = new Map<string, number>();
+  for (const g of statusGroups) statusMap.set(g.status, g._count._all);
+
+  const rawCostSum: Decimal | null = costAggregate._sum.repairCost;
+  const totalRepairCost = rawCostSum !== null ? rawCostSum.toFixed(2) : "0.00";
+  const recordsWithCost = costAggregate._count.repairCost;
+
+  let avgResolutionHours: number | null = null;
+  if (resolvedRecords.length > 0) {
+    const totalHours = resolvedRecords.reduce((sum, r) => {
+      const diffMs =
+        new Date(r.resolvedDate!).getTime() -
+        new Date(r.reportedDate).getTime();
+      return sum + diffMs / (1000 * 60 * 60);
+    }, 0);
+    avgResolutionHours =
+      Math.round((totalHours / resolvedRecords.length) * 100) / 100;
+  }
+
+  return {
+    total,
+    byStatus: ALL_MAINTENANCE_STATUSES.map((s) => ({
+      status: s,
+      count: statusMap.get(s) ?? 0,
+    })),
+    totalRepairCost,
+    recordsWithCost,
+    avgResolutionHours,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// N. Maintenance workload
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns current maintenance workload.
+ *
+ * "Open" = status IN (REPORTED, IN_PROGRESS).
+ * RESOLVED and CANCELLED records are excluded.
+ *
+ * Technician grouping uses MaintenanceRecord.technician (nullable String).
+ * Unassigned records (technician IS NULL) appear as { technician: null }.
+ *
+ * No date filter — workload always reflects current state.
+ */
+export async function getMaintenanceWorkload(): Promise<MaintenanceWorkload> {
+  const openStatuses = ["REPORTED", "IN_PROGRESS"] as const;
+
+  const [reportedCount, inProgressCount, techGroups] = await Promise.all([
+    prisma.maintenanceRecord.count({ where: { status: "REPORTED" } }),
+    prisma.maintenanceRecord.count({ where: { status: "IN_PROGRESS" } }),
+    prisma.maintenanceRecord.groupBy({
+      by: ["technician"],
+      where: { status: { in: [...openStatuses] } },
+      _count: { _all: true },
+    }),
+  ]);
+
+  const byTechnician: TechnicianWorkloadItem[] = techGroups.map((g) => ({
+    technician: g.technician,
+    openCount: g._count._all,
+  }));
+
+  return {
+    totalOpen: reportedCount + inProgressCount,
+    reportedCount,
+    inProgressCount,
+    byTechnician,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// O. Asset lifecycle
+// ---------------------------------------------------------------------------
+
+/**
+ * Lifecycle event types.
+ *
+ * ASSET_REGISTERED   — Asset.createdAt (always present).
+ * ASSET_PURCHASED    — Asset.purchaseDate when set (purchase date recorded on the asset).
+ * ASSET_RECEIVED     — PurchaseReceipt.receivedAt when Asset.receiptItemId is set.
+ * ASSIGNED           — AssetAssignment.assignedAt.
+ * RETURNED           — AssetAssignment.returnedAt (non-null assignments only).
+ * MAINTENANCE_REPORTED  — MaintenanceRecord.reportedDate.
+ * MAINTENANCE_STARTED   — MaintenanceRecord.startedDate (when set).
+ * MAINTENANCE_RESOLVED  — MaintenanceRecord.resolvedDate for RESOLVED records.
+ * MAINTENANCE_CANCELLED — MaintenanceRecord.resolvedDate for CANCELLED records
+ *                         (resolvedDate is nullable; event only emitted when set).
+ * AUDIT_EVENT        — AuditLog entries where entityType='asset' and entityId=assetId.
+ *
+ * Unavailable event types (not fabricated):
+ *   - RETIRED / DISPOSED: Asset.status is current-only; no status-change history table exists.
+ *     AuditLog may capture these if the application writes audit entries, but that is
+ *     surfaced as AUDIT_EVENT rather than a typed status-change event.
+ */
+export type LifecycleEventType =
+  | "ASSET_REGISTERED"
+  | "ASSET_PURCHASED"
+  | "ASSET_RECEIVED"
+  | "ASSIGNED"
+  | "RETURNED"
+  | "MAINTENANCE_REPORTED"
+  | "MAINTENANCE_STARTED"
+  | "MAINTENANCE_RESOLVED"
+  | "MAINTENANCE_CANCELLED"
+  | "AUDIT_EVENT";
+
+export interface LifecycleEvent {
+  eventType: LifecycleEventType;
+  /** ISO-8601 string. Timestamptz for assignment/receipt/audit events; Date-only for maintenance/purchase dates. */
+  eventDate: string;
+  description: string;
+  sourceId: string;
+  sourceType: string;
+  /** Username of the acting user, where available. */
+  actor: string | null;
+  metadata: Record<string, string | number | boolean | null>;
+}
+
+export interface AssetLifecycleAsset {
+  id: string;
+  assetTag: string;
+  name: string;
+  status: string;
+  condition: string;
+  categoryId: string;
+  categoryName: string;
+}
+
+export interface AssetLifecycleResult {
+  asset: AssetLifecycleAsset;
+  events: LifecycleEvent[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+}
+
+export interface GetAssetLifecycleInput {
+  assetId: string;
+  page?: number;
+  pageSize?: number;
+}
+
+/**
+ * Returns a paginated chronological lifecycle timeline for a single asset.
+ *
+ * Event sources (all filtered to the specific assetId):
+ *   1. Asset registration (Asset.createdAt)
+ *   2. Asset purchase date (Asset.purchaseDate, if set)
+ *   3. Receipt event (PurchaseReceipt via Asset.receiptItemId, if set)
+ *   4. Assignments (AssetAssignment.assignedAt)
+ *   5. Returns (AssetAssignment.returnedAt, non-null only)
+ *   6. Maintenance reported (MaintenanceRecord.reportedDate)
+ *   7. Maintenance started (MaintenanceRecord.startedDate, if set)
+ *   8. Maintenance resolved/cancelled (MaintenanceRecord.resolvedDate, if set)
+ *   9. Audit log entries (AuditLog where entityType='asset' and entityId=assetId)
+ *
+ * Ordering: eventDate ascending, then sourceType ascending, then sourceId ascending
+ * for deterministic secondary ordering when timestamps match.
+ *
+ * Returns null when the asset does not exist.
+ */
+export async function getAssetLifecycle(
+  input: GetAssetLifecycleInput
+): Promise<AssetLifecycleResult | null> {
+  const page = Math.max(1, input.page ?? 1);
+  const pageSize = Math.min(
+    PAGE_SIZE_MAX,
+    Math.max(1, input.pageSize ?? PAGE_SIZE_DEFAULT)
+  );
+
+  // Fetch asset + related data in parallel
+  const [asset, assignments, maintenanceRecords, auditLogs] = await Promise.all([
+    prisma.asset.findUnique({
+      where: { id: input.assetId },
+      select: {
+        id: true,
+        assetTag: true,
+        name: true,
+        status: true,
+        condition: true,
+        categoryId: true,
+        category: { select: { name: true } },
+        purchaseDate: true,
+        purchaseCost: true,
+        createdAt: true,
+        receiptItemId: true,
+        receiptItem: {
+          select: {
+            id: true,
+            receipt: {
+              select: {
+                id: true,
+                receivedAt: true,
+                receivedBy: { select: { username: true } },
+                purchase: {
+                  select: {
+                    id: true,
+                    referenceNumber: true,
+                    vendor: { select: { name: true } },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    }),
+    prisma.assetAssignment.findMany({
+      where: { assetId: input.assetId },
+      select: {
+        id: true,
+        assignedAt: true,
+        returnedAt: true,
+        notes: true,
+        returnNotes: true,
+        returnCondition: true,
+        employee: { select: { firstName: true, lastName: true, employeeNumber: true } },
+        department: { select: { name: true } },
+        location: { select: { name: true } },
+        assignedBy: { select: { username: true } },
+        returnedBy: { select: { username: true } },
+      },
+      orderBy: { assignedAt: "asc" },
+    }),
+    prisma.maintenanceRecord.findMany({
+      where: { assetId: input.assetId },
+      select: {
+        id: true,
+        status: true,
+        reportedDate: true,
+        startedDate: true,
+        resolvedDate: true,
+        problemDescription: true,
+        repairDescription: true,
+        repairCost: true,
+        technician: true,
+        createdBy: { select: { username: true } },
+        assignedTo: { select: { username: true } },
+      },
+      orderBy: { reportedDate: "asc" },
+    }),
+    prisma.auditLog.findMany({
+      where: { entityType: "asset", entityId: input.assetId },
+      select: {
+        id: true,
+        action: true,
+        createdAt: true,
+        user: { select: { username: true } },
+      },
+      orderBy: { createdAt: "asc" },
+    }),
+  ]);
+
+  if (!asset) return null;
+
+  const events: LifecycleEvent[] = [];
+
+  // 1. Asset registration
+  events.push({
+    eventType: "ASSET_REGISTERED",
+    eventDate: asset.createdAt.toISOString(),
+    description: `Asset ${asset.assetTag} registered`,
+    sourceId: asset.id,
+    sourceType: "asset",
+    actor: null,
+    metadata: {
+      assetTag: asset.assetTag,
+      name: asset.name,
+      categoryName: asset.category.name,
+    },
+  });
+
+  // 2. Asset purchase date (if recorded on the asset itself)
+  if (asset.purchaseDate) {
+    events.push({
+      eventType: "ASSET_PURCHASED",
+      eventDate: (asset.purchaseDate as Date).toISOString().slice(0, 10),
+      description: `Asset ${asset.assetTag} purchase date recorded`,
+      sourceId: asset.id,
+      sourceType: "asset",
+      actor: null,
+      metadata: {
+        purchaseDate: (asset.purchaseDate as Date).toISOString().slice(0, 10),
+        purchaseCost:
+          asset.purchaseCost !== null
+            ? (asset.purchaseCost as import("../../generated/prisma/internal/prismaNamespace.js").Decimal).toFixed(2)
+            : null,
+      },
+    });
+  }
+
+  // 3. Receipt event (via receiptItemId → PurchaseReceipt)
+  if (asset.receiptItem) {
+    const receipt = asset.receiptItem.receipt;
+    events.push({
+      eventType: "ASSET_RECEIVED",
+      eventDate: receipt.receivedAt.toISOString(),
+      description: `Asset ${asset.assetTag} received via purchase ${receipt.purchase.referenceNumber}`,
+      sourceId: receipt.id,
+      sourceType: "purchase_receipt",
+      actor: receipt.receivedBy?.username ?? null,
+      metadata: {
+        purchaseId: receipt.purchase.id,
+        referenceNumber: receipt.purchase.referenceNumber,
+        vendorName: receipt.purchase.vendor.name,
+      },
+    });
+  }
+
+  // 4 & 5. Assignments and returns
+  for (const a of assignments) {
+    const empName = `${a.employee.firstName} ${a.employee.lastName}`;
+    events.push({
+      eventType: "ASSIGNED",
+      eventDate: a.assignedAt.toISOString(),
+      description: `Asset assigned to ${empName} (${a.employee.employeeNumber})`,
+      sourceId: a.id,
+      sourceType: "asset_assignment",
+      actor: a.assignedBy?.username ?? null,
+      metadata: {
+        employeeNumber: a.employee.employeeNumber,
+        employeeName: empName,
+        departmentName: a.department?.name ?? null,
+        locationName: a.location?.name ?? null,
+        notes: a.notes ?? null,
+      },
+    });
+
+    if (a.returnedAt !== null) {
+      events.push({
+        eventType: "RETURNED",
+        eventDate: a.returnedAt.toISOString(),
+        description: `Asset returned from ${empName} (${a.employee.employeeNumber})`,
+        sourceId: a.id,
+        sourceType: "asset_assignment",
+        actor: a.returnedBy?.username ?? null,
+        metadata: {
+          employeeNumber: a.employee.employeeNumber,
+          employeeName: empName,
+          returnCondition: a.returnCondition ?? null,
+          returnNotes: a.returnNotes ?? null,
+        },
+      });
+    }
+  }
+
+  // 6, 7, 8. Maintenance events
+  for (const m of maintenanceRecords) {
+    // Reported
+    events.push({
+      eventType: "MAINTENANCE_REPORTED",
+      eventDate: (m.reportedDate as Date).toISOString().slice(0, 10),
+      description: `Maintenance reported: ${m.problemDescription.slice(0, 100)}`,
+      sourceId: m.id,
+      sourceType: "maintenance_record",
+      actor: m.createdBy?.username ?? null,
+      metadata: {
+        status: m.status,
+        technician: m.technician ?? null,
+        assignedTo: m.assignedTo?.username ?? null,
+      },
+    });
+
+    // Started
+    if (m.startedDate) {
+      events.push({
+        eventType: "MAINTENANCE_STARTED",
+        eventDate: (m.startedDate as Date).toISOString().slice(0, 10),
+        description: `Maintenance started`,
+        sourceId: m.id,
+        sourceType: "maintenance_record",
+        actor: m.assignedTo?.username ?? null,
+        metadata: {
+          technician: m.technician ?? null,
+        },
+      });
+    }
+
+    // Resolved or cancelled (only when resolvedDate is set)
+    if (m.resolvedDate) {
+      const isResolved = m.status === "RESOLVED";
+      events.push({
+        eventType: isResolved ? "MAINTENANCE_RESOLVED" : "MAINTENANCE_CANCELLED",
+        eventDate: (m.resolvedDate as Date).toISOString().slice(0, 10),
+        description: isResolved
+          ? `Maintenance resolved${m.repairDescription ? `: ${m.repairDescription.slice(0, 100)}` : ""}`
+          : `Maintenance cancelled`,
+        sourceId: m.id,
+        sourceType: "maintenance_record",
+        actor: m.assignedTo?.username ?? null,
+        metadata: {
+          repairCost:
+            m.repairCost !== null
+              ? (m.repairCost as import("../../generated/prisma/internal/prismaNamespace.js").Decimal).toFixed(2)
+              : null,
+          technician: m.technician ?? null,
+        },
+      });
+    }
+  }
+
+  // 9. Audit log events
+  for (const log of auditLogs) {
+    events.push({
+      eventType: "AUDIT_EVENT",
+      eventDate: log.createdAt.toISOString(),
+      description: `Audit: ${log.action}`,
+      sourceId: log.id,
+      sourceType: "audit_log",
+      actor: log.user?.username ?? null,
+      metadata: {
+        action: log.action,
+      },
+    });
+  }
+
+  // Sort: eventDate asc, then sourceType asc, then sourceId asc
+  events.sort((a, b) => {
+    const dateCmp = a.eventDate.localeCompare(b.eventDate);
+    if (dateCmp !== 0) return dateCmp;
+    const typeCmp = a.sourceType.localeCompare(b.sourceType);
+    if (typeCmp !== 0) return typeCmp;
+    return a.sourceId.localeCompare(b.sourceId);
+  });
+
+  const total = events.length;
+  const paginatedEvents = events.slice((page - 1) * pageSize, page * pageSize);
+
+  return {
+    asset: {
+      id: asset.id,
+      assetTag: asset.assetTag,
+      name: asset.name,
+      status: asset.status,
+      condition: asset.condition,
+      categoryId: asset.categoryId,
+      categoryName: asset.category.name,
+    },
+    events: paginatedEvents,
+    total,
+    page,
+    pageSize,
+    totalPages: Math.ceil(total / pageSize),
   };
 }
