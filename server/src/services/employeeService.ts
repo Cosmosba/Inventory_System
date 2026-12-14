@@ -1,5 +1,8 @@
 import prisma from "../config/database.js";
 import { writeAuditTx } from "./auditService.js";
+import type { PrismaClient } from "../../generated/prisma/client.js";
+
+type PrismaTx = Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0];
 import { buildPaginationResult, PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX } from "../utils/pagination.js";
 import type { PaginationResult } from "../utils/pagination.js";
 import type { EmployeeStatus } from "../../generated/prisma/enums.js";
@@ -147,6 +150,50 @@ export interface CreateEmployeeInput {
   jobTitle?: string;
   departmentId?: string;
   locationId?: string;
+}
+
+/**
+ * Transaction-aware core: creates an employee + audit log inside an
+ * already-open transaction.  Used by importExecutionService.
+ * Does NOT perform pre-tx department/location existence checks — caller is responsible.
+ */
+export async function createEmployeeCore(
+  input: CreateEmployeeInput,
+  initiatorUserId: string | null,
+  tx: PrismaTx
+): Promise<{ id: string }> {
+  const created = await tx.employee.create({
+    data: {
+      employeeNumber: input.employeeNumber.trim(),
+      firstName:      input.firstName.trim(),
+      lastName:       input.lastName.trim(),
+      email:          input.email.trim().toLowerCase(),
+      phone:          input.phone?.trim() ?? null,
+      jobTitle:       input.jobTitle?.trim() ?? null,
+      departmentId:   input.departmentId ?? null,
+      locationId:     input.locationId ?? null,
+      status:         "ACTIVE",
+    },
+    select: { id: true },
+  });
+
+  await writeAuditTx(
+    {
+      userId:     initiatorUserId,
+      action:     "CREATE_EMPLOYEE",
+      entityType: "employee",
+      entityId:   created.id,
+      newValues:  {
+        employeeNumber: input.employeeNumber.trim(),
+        firstName:      input.firstName.trim(),
+        lastName:       input.lastName.trim(),
+        email:          input.email.trim().toLowerCase(),
+      },
+    },
+    tx
+  );
+
+  return created;
 }
 
 export async function createEmployee(

@@ -1,27 +1,23 @@
 /**
- * Import Routes — Stage 5.7.1 / 5.7.2
+ * Import Routes — Stage 5.7.8
  *
  * Base path: /api/imports  (mounted in app.ts)
  *
  * Routes
  * ------
- *   GET  /template/:category   — download a template workbook
- *   POST /parse                — upload and parse a workbook (no DB writes)
- *   POST /batches              — parse upload, persist batch + rows
- *   GET  /batches              — list import batches (paginated)
- *   GET  /batches/:batchId     — get a single batch with its rows
- *
- * Authentication and authorization follow the same chain used by every other
- * protected route in this application:
- *   requireAuth → requirePasswordChanged → requirePermission(name)
- *
- * Template download requires imports.view (both ADMIN and IT_STAFF).
- * Workbook parsing requires imports.execute (both ADMIN and IT_STAFF).
- * Batch creation requires imports.execute.
- * Batch retrieval requires imports.view.
- *
- * The validateOrigin middleware is applied globally in app.ts, so it covers
- * the POST routes automatically.
+ *   GET  /template/:category                   — download a template workbook
+ *   POST /parse                                — upload and parse a workbook (no DB writes)
+ *   POST /batches                              — parse upload, persist batch + rows
+ *   GET  /batches                              — list import batches (paginated, filterable)
+ *   GET  /batches/:batchId                     — get a single batch with all rows
+ *   GET  /batches/:batchId/summary             — batch metadata + progress (no rows)
+ *   GET  /batches/:batchId/rows                — paginated, filterable row listing
+ *   GET  /batches/:batchId/rows/:rowId         — single row detail
+ *   GET  /batches/:batchId/result              — structured result summary
+ *   GET  /batches/:batchId/errors.csv          — CSV error report
+ *   POST /batches/:batchId/validate            — validate a PENDING batch (read-only preview)
+ *   POST /batches/:batchId/execute             — execute a PENDING or PENDING_RETRY batch
+ *   POST /batches/:batchId/retry               — reset a FAILED batch for retry
  */
 
 import { Router } from "express";
@@ -37,7 +33,16 @@ import {
   listBatchesHandler,
   getBatchByIdHandler,
   validateBatchHandler,
+  getBatchSummaryHandler,
+  listBatchRowsHandler,
+  getBatchRowByIdHandler,
+  getBatchResultHandler,
+  getBatchErrorsCsvHandler,
 } from "../controllers/importController.js";
+import {
+  executeBatchHandler,
+  retryBatchHandler,
+} from "../controllers/importExecutionController.js";
 
 const router = Router();
 
@@ -100,6 +105,51 @@ router.get(
   getBatchByIdHandler
 );
 
+// Batch metadata + progress counters (no rows loaded)
+router.get(
+  "/batches/:batchId/summary",
+  requireAuth,
+  requirePasswordChanged,
+  requirePermission("imports.view"),
+  getBatchSummaryHandler
+);
+
+// Paginated, filterable row listing
+router.get(
+  "/batches/:batchId/rows",
+  requireAuth,
+  requirePasswordChanged,
+  requirePermission("imports.view"),
+  listBatchRowsHandler
+);
+
+// Single row detail
+router.get(
+  "/batches/:batchId/rows/:rowId",
+  requireAuth,
+  requirePasswordChanged,
+  requirePermission("imports.view"),
+  getBatchRowByIdHandler
+);
+
+// Structured result summary
+router.get(
+  "/batches/:batchId/result",
+  requireAuth,
+  requirePasswordChanged,
+  requirePermission("imports.view"),
+  getBatchResultHandler
+);
+
+// CSV error report
+router.get(
+  "/batches/:batchId/errors.csv",
+  requireAuth,
+  requirePasswordChanged,
+  requirePermission("imports.view"),
+  getBatchErrorsCsvHandler
+);
+
 // Validate a PENDING batch (read-only preview)
 router.post(
   "/batches/:batchId/validate",
@@ -107,6 +157,24 @@ router.post(
   requirePasswordChanged,
   requirePermission("imports.execute"),
   validateBatchHandler
+);
+
+// Execute a PENDING or PENDING_RETRY batch (synchronous)
+router.post(
+  "/batches/:batchId/execute",
+  requireAuth,
+  requirePasswordChanged,
+  requirePermission("imports.execute"),
+  executeBatchHandler
+);
+
+// Reset a FAILED batch for retry
+router.post(
+  "/batches/:batchId/retry",
+  requireAuth,
+  requirePasswordChanged,
+  requirePermission("imports.execute"),
+  retryBatchHandler
 );
 
 export default router;

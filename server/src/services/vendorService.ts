@@ -1,5 +1,8 @@
 import prisma from "../config/database.js";
 import { writeAuditTx } from "./auditService.js";
+import type { PrismaClient } from "../../generated/prisma/client.js";
+
+type PrismaTx = Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0];
 import { buildPaginationResult, PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX } from "../utils/pagination.js";
 import type { PaginationResult } from "../utils/pagination.js";
 
@@ -100,6 +103,41 @@ export interface CreateVendorInput {
   email?: string;
   phone?: string;
   address?: string;
+}
+
+/**
+ * Transaction-aware core: creates a vendor + audit log inside an
+ * already-open transaction.  Used by importExecutionService.
+ */
+export async function createVendorCore(
+  input: CreateVendorInput,
+  initiatorUserId: string | null,
+  tx: PrismaTx
+): Promise<{ id: string }> {
+  const created = await tx.vendor.create({
+    data: {
+      name:        input.name.trim(),
+      contactName: input.contactName?.trim() ?? null,
+      email:       input.email?.trim().toLowerCase() ?? null,
+      phone:       input.phone?.trim() ?? null,
+      address:     input.address?.trim() ?? null,
+      isActive:    true,
+    },
+    select: { id: true },
+  });
+
+  await writeAuditTx(
+    {
+      userId:     initiatorUserId,
+      action:     "CREATE_VENDOR",
+      entityType: "vendor",
+      entityId:   created.id,
+      newValues:  { name: input.name.trim() },
+    },
+    tx
+  );
+
+  return created;
 }
 
 export async function createVendor(

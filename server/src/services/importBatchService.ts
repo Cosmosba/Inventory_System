@@ -1,51 +1,15 @@
 /**
- * Import Batch Service — Stage 5.7.2 (corrected)
+ * Import Batch Service — Stage 5.7.8 (updated)
  *
- * Manages ImportBatch and ImportRow records.
+ * Additions over Stage 5.7.4:
+ *   - listBatches extended with createdAfter/createdBefore date filters and
+ *     importedBy user display info (username, email — no password hash).
+ *   - getBatchSummary — lightweight batch metadata with pending/skipped counts
+ *     and progress, without loading all rows.
+ *   - listBatchRows — paginated, filterable row listing for a batch.
+ *   - getBatchRowById — single row detail retrieval.
  *
- * Responsibilities
- * ----------------
- *   - Create a batch + rows atomically from a parsed workbook upload.
- *   - Retrieve individual batches and their rows.
- *   - List batches (paginated).
- *   - Transition batch status with valid-transition enforcement.
- *   - Update individual row status (used by execution substages).
- *
- * This service does NOT:
- *   - Create business records (assets, employees, etc.).
- *   - Accept raw Excel buffers — the caller must supply already-parsed row data.
- *
- * Status lifecycle
- * ----------------
- *   PENDING → IN_PROGRESS             (execution begins)
- *   IN_PROGRESS → COMPLETED           (all rows succeeded)
- *   IN_PROGRESS → COMPLETED_WITH_ERRORS (some rows failed or skipped)
- *   IN_PROGRESS → FAILED              (fatal error aborted processing)
- *
- * Any other batch transition is rejected with INVALID_TRANSITION.
- *
- * Row status terminal states: SUCCESS, FAILED, SKIPPED.
- * A row that is already in a terminal state cannot be transitioned again.
- * A row whose parent batch is in a terminal state cannot be transitioned.
- *
- * Concurrency strategy
- * --------------------
- * updateRowStatus:
- *   Locks the import_batch row FOR UPDATE first, then the import_row row
- *   FOR UPDATE second (consistent ordering prevents deadlocks).  After
- *   acquiring both locks the function re-reads both statuses under the lock
- *   before applying any changes.  Counter increments are applied within the
- *   same transaction as the row-status update, so a row can never be counted
- *   without its status being committed, and can never be counted twice.
- *
- * transitionBatchStatus:
- *   Locks the import_batch row FOR UPDATE and re-reads its status under the
- *   lock before validating the transition and applying the update.  This
- *   eliminates the read-then-write race condition present in the original
- *   read-validate-update sequence.
- *
- * Locking order: batch before row (mirrors existing asset-before-assignment
- * and asset-before-maintenance conventions in this codebase).
+ * Existing public API is unchanged in signature and behaviour.
  */
 
 import prisma           from "../config/database.js";
@@ -76,26 +40,27 @@ export class ImportBatchServiceError extends Error {
 // Status transition tables
 // ---------------------------------------------------------------------------
 
-/**
- * Allowed batch-status transitions.
- * Key = current status, Value = set of statuses reachable from it.
- */
 const VALID_BATCH_TRANSITIONS: Record<ImportBatchStatus, ReadonlySet<ImportBatchStatus>> = {
   PENDING:               new Set<ImportBatchStatus>(["IN_PROGRESS"]),
+  // PENDING_RETRY → IN_PROGRESS via acquireLease (normal retry path).
+  // PENDING_RETRY → FAILED is also a valid lifecycle outcome: it occurs when
+  // acquireLease throws MAX_ATTEMPTS_REACHED before any IN_PROGRESS transition
+  // is attempted, and abortBatch writes FAILED directly via raw SQL, bypassing
+  // this table.  That direct-SQL path is correct and intentional — it avoids
+  // a spurious IN_PROGRESS transition when the batch is already exhausted.
+  PENDING_RETRY:         new Set<ImportBatchStatus>(["IN_PROGRESS"]),
   IN_PROGRESS:           new Set<ImportBatchStatus>(["COMPLETED", "COMPLETED_WITH_ERRORS", "FAILED"]),
   COMPLETED:             new Set<ImportBatchStatus>([]),
   COMPLETED_WITH_ERRORS: new Set<ImportBatchStatus>([]),
   FAILED:                new Set<ImportBatchStatus>([]),
 };
 
-/** Terminal batch statuses — a batch in one of these states is immutable. */
-const TERMINAL_BATCH_STATUSES: ReadonlySet<ImportBatchStatus> = new Set([
+export const TERMINAL_BATCH_STATUSES: ReadonlySet<ImportBatchStatus> = new Set([
   "COMPLETED",
   "COMPLETED_WITH_ERRORS",
   "FAILED",
 ]);
 
-/** Terminal row statuses — a row in one of these states cannot be transitioned. */
 const TERMINAL_ROW_STATUSES: ReadonlySet<ImportRowStatus> = new Set([
   "SUCCESS",
   "FAILED",
@@ -113,27 +78,24 @@ export function isValidBatchTransition(
 // Input / output types
 // ---------------------------------------------------------------------------
 
-/** One parsed row as the caller supplies it. */
 export interface RawRowInput {
-  /** 1-based spreadsheet row number (row 1 is headers, so first data row = 2). */
   rowNumber: number;
-  /** Original cell data, keyed by column header. */
   rawData: Record<string, unknown>;
 }
 
-/** Parameters for creating a new import batch. */
 export interface CreateBatchInput {
-  /** Original filename from the upload (sanitised by the caller). */
   fileName: string;
-  /** Import category (maps to ImportBatch.entityType). */
   entityType: string;
-  /** Parsed row data to store. The array may not be empty. */
   rows: RawRowInput[];
-  /** ID of the user who initiated the import. */
   importedByUserId: string;
 }
 
-/** Lightweight batch record returned from list / create. */
+export interface BatchUserInfo {
+  id: string;
+  username: string;
+  email: string;
+}
+
 export interface BatchSummary {
   id: string;
   fileName: string;
@@ -143,21 +105,32 @@ export interface BatchSummary {
   failedRows: number;
   status: ImportBatchStatus;
   importedByUserId: string | null;
+  importedBy: BatchUserInfo | null;
   createdAt: Date;
   completedAt: Date | null;
+  leaseToken: string | null;
+  leaseExpiresAt: Date | null;
+  executionAttempts: number;
+  executionError: string | null;
 }
 
-/** Full batch detail including its rows. */
+/** Extended batch detail with derived progress counters. */
+export interface BatchProgress extends BatchSummary {
+  pendingRows: number;
+  skippedRows: number;
+  progressPercent: number | null;
+}
+
 export interface BatchDetail extends BatchSummary {
   rows: RowDetail[];
 }
 
-/** Individual row record. */
 export interface RowDetail {
   id: string;
   batchId: string;
   rowNumber: number;
   rawData: unknown;
+  resolvedData?: unknown;
   status: ImportRowStatus;
   errorMessage: string | null;
   createdEntityId: string | null;
@@ -179,6 +152,13 @@ const BATCH_SELECT = {
   importedByUserId: true,
   createdAt: true,
   completedAt: true,
+  leaseToken: true,
+  leaseExpiresAt: true,
+  executionAttempts: true,
+  executionError: true,
+  importedBy: {
+    select: { id: true, username: true, email: true },
+  },
 } as const;
 
 const ROW_SELECT = {
@@ -186,6 +166,7 @@ const ROW_SELECT = {
   batchId: true,
   rowNumber: true,
   rawData: true,
+  resolvedData: true,
   status: true,
   errorMessage: true,
   createdEntityId: true,
@@ -196,13 +177,6 @@ const ROW_SELECT = {
 // Create batch
 // ---------------------------------------------------------------------------
 
-/**
- * Create an ImportBatch and all its ImportRows in a single transaction.
- *
- * The batch starts in PENDING status.  Rows start in PENDING.
- * An audit log entry is written inside the same transaction.
- * Returns the created batch summary.
- */
 export async function createBatch(input: CreateBatchInput): Promise<BatchSummary> {
   if (input.rows.length === 0) {
     throw new ImportBatchServiceError(
@@ -210,22 +184,13 @@ export async function createBatch(input: CreateBatchInput): Promise<BatchSummary
       "EMPTY_BATCH"
     );
   }
-
   if (input.fileName.trim() === "") {
-    throw new ImportBatchServiceError(
-      "fileName must not be empty.",
-      "INVALID_INPUT"
-    );
+    throw new ImportBatchServiceError("fileName must not be empty.", "INVALID_INPUT");
   }
-
   if (input.entityType.trim() === "") {
-    throw new ImportBatchServiceError(
-      "entityType must not be empty.",
-      "INVALID_INPUT"
-    );
+    throw new ImportBatchServiceError("entityType must not be empty.", "INVALID_INPUT");
   }
 
-  // Validate row numbers: must be positive integers, all unique.
   const rowNums = input.rows.map((r) => r.rowNumber);
   if (rowNums.some((n) => !Number.isInteger(n) || n < 1)) {
     throw new ImportBatchServiceError(
@@ -233,15 +198,13 @@ export async function createBatch(input: CreateBatchInput): Promise<BatchSummary
       "INVALID_ROW_NUMBER"
     );
   }
-  const unique = new Set(rowNums);
-  if (unique.size !== rowNums.length) {
+  if (new Set(rowNums).size !== rowNums.length) {
     throw new ImportBatchServiceError(
       "Duplicate row numbers are not allowed.",
       "DUPLICATE_ROW_NUMBER"
     );
   }
 
-  // Prisma 7 requires a cast for JSON fields (plain objects → JsonInput).
   type JsonInput = Parameters<typeof prisma.importRow.create>[0]["data"]["rawData"];
 
   const batch = await prisma.$transaction(async (tx) => {
@@ -255,7 +218,6 @@ export async function createBatch(input: CreateBatchInput): Promise<BatchSummary
       select: BATCH_SELECT,
     });
 
-    // Bulk-create rows.
     await tx.importRow.createMany({
       data: input.rows.map((r) => ({
         batchId:   created.id,
@@ -264,7 +226,6 @@ export async function createBatch(input: CreateBatchInput): Promise<BatchSummary
       })),
     });
 
-    // Audit record — same pattern as every other service in this codebase.
     await writeAuditTx(
       {
         userId:     input.importedByUserId,
@@ -283,17 +244,13 @@ export async function createBatch(input: CreateBatchInput): Promise<BatchSummary
     return created;
   });
 
-  return batch;
+  return batch as BatchSummary;
 }
 
 // ---------------------------------------------------------------------------
 // Get batch by ID
 // ---------------------------------------------------------------------------
 
-/**
- * Retrieve a single batch including all its rows, ordered by rowNumber.
- * Throws BATCH_NOT_FOUND if the ID does not exist.
- */
 export async function getBatchById(id: string): Promise<BatchDetail> {
   const batch = await prisma.importBatch.findUnique({
     where: { id },
@@ -314,7 +271,7 @@ export async function getBatchById(id: string): Promise<BatchDetail> {
   }
 
   return {
-    ...batch,
+    ...(batch as unknown as BatchSummary),
     rows: batch.rows as RowDetail[],
   };
 }
@@ -327,13 +284,12 @@ export interface ListBatchesInput {
   entityType?: string;
   status?: ImportBatchStatus;
   importedByUserId?: string;
+  createdAfter?: Date;
+  createdBefore?: Date;
   page?: number;
   pageSize?: number;
 }
 
-/**
- * Paginated list of batches, ordered newest-first.
- */
 export async function listBatches(
   input: ListBatchesInput
 ): Promise<PaginationResult<BatchSummary>> {
@@ -344,6 +300,12 @@ export async function listBatches(
     ...(input.entityType       ? { entityType: input.entityType }             : {}),
     ...(input.status           ? { status: input.status }                     : {}),
     ...(input.importedByUserId ? { importedByUserId: input.importedByUserId } : {}),
+    ...((input.createdAfter || input.createdBefore) ? {
+      createdAt: {
+        ...(input.createdAfter  ? { gte: input.createdAfter  } : {}),
+        ...(input.createdBefore ? { lte: input.createdBefore } : {}),
+      },
+    } : {}),
   };
 
   const [items, total] = await prisma.$transaction([
@@ -361,25 +323,15 @@ export async function listBatches(
 }
 
 // ---------------------------------------------------------------------------
-// Batch status transition — concurrency-safe
+// Batch status transition
 // ---------------------------------------------------------------------------
 
 export interface TransitionBatchInput {
-  batchId:     string;
-  newStatus:   ImportBatchStatus;
-  /** Set completedAt when transitioning to a terminal status. */
+  batchId:      string;
+  newStatus:    ImportBatchStatus;
   completedAt?: Date;
 }
 
-/**
- * Transition a batch to a new status.
- *
- * Uses SELECT … FOR UPDATE to lock the batch row before reading its current
- * status.  This prevents two concurrent callers from both reading the same
- * "current" status and both passing the transition check.
- *
- * Throws BATCH_NOT_FOUND or INVALID_TRANSITION on error.
- */
 export async function transitionBatchStatus(
   input: TransitionBatchInput
 ): Promise<BatchSummary> {
@@ -389,7 +341,6 @@ export async function transitionBatchStatus(
     input.newStatus === "FAILED";
 
   const updated = await prisma.$transaction(async (tx) => {
-    // Lock the batch row to serialise concurrent transition attempts.
     const rows = await tx.$queryRaw<Array<{
       id: string;
       status: ImportBatchStatus;
@@ -420,19 +371,17 @@ export async function transitionBatchStatus(
       where: { id: input.batchId },
       data: {
         status:      input.newStatus,
-        completedAt: isTerminal
-          ? (input.completedAt ?? new Date())
-          : undefined,
+        completedAt: isTerminal ? (input.completedAt ?? new Date()) : undefined,
       },
       select: BATCH_SELECT,
     });
   });
 
-  return updated;
+  return updated as BatchSummary;
 }
 
 // ---------------------------------------------------------------------------
-// Row status update — atomic with batch counters, concurrency-safe
+// Row status update — owns its own transaction (public API)
 // ---------------------------------------------------------------------------
 
 export interface UpdateRowStatusInput {
@@ -442,171 +391,154 @@ export interface UpdateRowStatusInput {
   createdEntityId?: string | null;
 }
 
-/**
- * Update a single row's status, enforce terminal guards, and adjust the
- * parent batch counters — all within a single transaction.
- *
- * Locking order: batch first, then row (matches the codebase convention of
- * locking the "parent" resource before its "child").
- *
- * Guards enforced:
- *   1. The parent batch must not be in a terminal state.
- *   2. The row must not already be in a terminal state.
- *   3. If the row is already in the requested status (idempotent retry),
- *      the function succeeds without incrementing counters again.
- *
- * Counter adjustments:
- *   - PENDING → SUCCESS:  successfulRows +1
- *   - PENDING → FAILED:   failedRows +1
- *   - PENDING → SKIPPED:  no counter change (skipped rows are not failures,
- *     but they are also not successes — callers check remainingRows separately)
- *
- * Returns the updated row.
- * Throws ROW_NOT_FOUND, BATCH_TERMINAL, or ROW_TERMINAL on error.
- */
 export async function updateRowStatus(
   input: UpdateRowStatusInput
 ): Promise<RowDetail> {
   const updated = await prisma.$transaction(async (tx) => {
-    // 1. Read the row first (without a lock) to discover batchId.
-    //    We need batchId to lock the batch before the row.
-    const preview = await tx.importRow.findUnique({
-      where:  { id: input.rowId },
-      select: { id: true, batchId: true },
-    });
+    return _updateRowStatusInner(input, tx);
+  });
+  return updated;
+}
 
-    if (!preview) {
-      throw new ImportBatchServiceError(
-        `Import row "${input.rowId}" was not found.`,
-        "ROW_NOT_FOUND"
-      );
-    }
+// ---------------------------------------------------------------------------
+// Row status update — transaction-aware variant (for use inside outer tx)
+// ---------------------------------------------------------------------------
 
-    // 2. Lock batch FOR UPDATE first (parent before child — consistent ordering).
-    const batchRows = await tx.$queryRaw<Array<{
-      id: string;
-      status: ImportBatchStatus;
-      totalRows: number;
-      successfulRows: number;
-      failedRows: number;
-    }>>`
-      SELECT "id", "status", "totalRows", "successfulRows", "failedRows"
-      FROM   "import_batches"
-      WHERE  "id" = ${preview.batchId}::uuid
-      FOR UPDATE
-    `;
+type PrismaTx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
 
-    if (batchRows.length === 0) {
-      // Should never happen (FK cascade), but guard defensively.
-      throw new ImportBatchServiceError(
-        `Parent batch for row "${input.rowId}" was not found.`,
-        "BATCH_NOT_FOUND"
-      );
-    }
+/**
+ * Update a row's status inside an already-open transaction.
+ * Caller is responsible for the outer prisma.$transaction.
+ * Locking order: batch FOR UPDATE first, then row FOR UPDATE.
+ */
+export async function updateRowStatusTx(
+  input: UpdateRowStatusInput,
+  tx: PrismaTx
+): Promise<RowDetail> {
+  return _updateRowStatusInner(input, tx);
+}
 
-    const batch = batchRows[0]!;
-
-    if (TERMINAL_BATCH_STATUSES.has(batch.status)) {
-      throw new ImportBatchServiceError(
-        `Cannot update row: its parent batch is already in a terminal state (${batch.status}).`,
-        "BATCH_TERMINAL"
-      );
-    }
-
-    // 3. Lock row FOR UPDATE second (child after parent).
-    const rowRows = await tx.$queryRaw<Array<{
-      id: string;
-      batchId: string;
-      rowNumber: number;
-      status: ImportRowStatus;
-      errorMessage: string | null;
-      createdEntityId: string | null;
-      createdAt: Date;
-    }>>`
-      SELECT "id", "batchId", "rowNumber", "status", "errorMessage",
-             "createdEntityId", "createdAt"
-      FROM   "import_rows"
-      WHERE  "id" = ${input.rowId}::uuid
-      FOR UPDATE
-    `;
-
-    // Row should still exist (FK won't delete it while we hold the batch lock).
-    if (rowRows.length === 0) {
-      throw new ImportBatchServiceError(
-        `Import row "${input.rowId}" was not found.`,
-        "ROW_NOT_FOUND"
-      );
-    }
-
-    const existingRow = rowRows[0]!;
-
-    // 4. Guard: row already terminal → reject.
-    if (TERMINAL_ROW_STATUSES.has(existingRow.status)) {
-      throw new ImportBatchServiceError(
-        `Cannot update row: it is already in a terminal state (${existingRow.status}).`,
-        "ROW_TERMINAL"
-      );
-    }
-
-    // 5. Idempotency: if already in the requested (non-terminal) status,
-    //    return as-is without touching the DB further.
-    if (existingRow.status === input.newStatus) {
-      return existingRow as unknown as RowDetail;
-    }
-
-    // 6. Determine counter delta based on the transition.
-    //    Only transitions into terminal states affect counters.
-    let successDelta = 0;
-    let failedDelta  = 0;
-
-    if (input.newStatus === "SUCCESS") {
-      successDelta = 1;
-    } else if (input.newStatus === "FAILED") {
-      failedDelta = 1;
-    }
-    // SKIPPED: no counter adjustment.
-
-    // 7. Guard: combined counters must not exceed totalRows.
-    //    Invariant: successfulRows + failedRows + delta ≤ totalRows.
-    //    We check the combined total, not just the individual counter, so
-    //    that a batch with 3 successful rows and 2 failed rows out of 5
-    //    total cannot absorb another success even though successfulRows(3) < totalRows(5).
-    const combinedAfter =
-      batch.successfulRows + batch.failedRows + successDelta + failedDelta;
-    if (combinedAfter > batch.totalRows) {
-      throw new ImportBatchServiceError(
-        `Counter overflow: successfulRows + failedRows would exceed totalRows ` +
-        `(${batch.successfulRows} + ${batch.failedRows} + ${successDelta + failedDelta} > ${batch.totalRows}).`,
-        "COUNTER_OVERFLOW"
-      );
-    }
-
-    // 8. Update the row status (and optional fields) atomically.
-    const updatedRow = await tx.importRow.update({
-      where: { id: input.rowId },
-      data: {
-        status:          input.newStatus,
-        errorMessage:    input.errorMessage    !== undefined ? input.errorMessage    : undefined,
-        createdEntityId: input.createdEntityId !== undefined ? input.createdEntityId : undefined,
-      },
-      select: ROW_SELECT,
-    });
-
-    // 9. Adjust batch counters within the same transaction.
-    if (successDelta > 0 || failedDelta > 0) {
-      await tx.importBatch.update({
-        where: { id: preview.batchId },
-        data: {
-          ...(successDelta > 0 ? { successfulRows: { increment: successDelta } } : {}),
-          ...(failedDelta  > 0 ? { failedRows:     { increment: failedDelta  } } : {}),
-        },
-      });
-    }
-
-    return updatedRow as RowDetail;
+async function _updateRowStatusInner(
+  input: UpdateRowStatusInput,
+  tx: PrismaTx
+): Promise<RowDetail> {
+  // 1. Discover batchId without a lock
+  const preview = await tx.importRow.findUnique({
+    where:  { id: input.rowId },
+    select: { id: true, batchId: true },
   });
 
-  return updated;
+  if (!preview) {
+    throw new ImportBatchServiceError(
+      `Import row "${input.rowId}" was not found.`,
+      "ROW_NOT_FOUND"
+    );
+  }
+
+  // 2. Lock batch FOR UPDATE first
+  const batchRows = await tx.$queryRaw<Array<{
+    id: string;
+    status: ImportBatchStatus;
+    totalRows: number;
+    successfulRows: number;
+    failedRows: number;
+  }>>`
+    SELECT "id", "status", "totalRows", "successfulRows", "failedRows"
+    FROM   "import_batches"
+    WHERE  "id" = ${preview.batchId}::uuid
+    FOR UPDATE
+  `;
+
+  if (batchRows.length === 0) {
+    throw new ImportBatchServiceError(
+      `Parent batch for row "${input.rowId}" was not found.`,
+      "BATCH_NOT_FOUND"
+    );
+  }
+
+  const batch = batchRows[0]!;
+
+  if (TERMINAL_BATCH_STATUSES.has(batch.status)) {
+    throw new ImportBatchServiceError(
+      `Cannot update row: its parent batch is already in a terminal state (${batch.status}).`,
+      "BATCH_TERMINAL"
+    );
+  }
+
+  // 3. Lock row FOR UPDATE second
+  const rowRows = await tx.$queryRaw<Array<{
+    id: string;
+    batchId: string;
+    rowNumber: number;
+    status: ImportRowStatus;
+    errorMessage: string | null;
+    createdEntityId: string | null;
+    createdAt: Date;
+  }>>`
+    SELECT "id", "batchId", "rowNumber", "status", "errorMessage",
+           "createdEntityId", "createdAt"
+    FROM   "import_rows"
+    WHERE  "id" = ${input.rowId}::uuid
+    FOR UPDATE
+  `;
+
+  if (rowRows.length === 0) {
+    throw new ImportBatchServiceError(
+      `Import row "${input.rowId}" was not found.`,
+      "ROW_NOT_FOUND"
+    );
+  }
+
+  const existingRow = rowRows[0]!;
+
+  if (TERMINAL_ROW_STATUSES.has(existingRow.status)) {
+    throw new ImportBatchServiceError(
+      `Cannot update row: it is already in a terminal state (${existingRow.status}).`,
+      "ROW_TERMINAL"
+    );
+  }
+
+  if (existingRow.status === input.newStatus) {
+    return existingRow as unknown as RowDetail;
+  }
+
+  let successDelta = 0;
+  let failedDelta  = 0;
+  if (input.newStatus === "SUCCESS") successDelta = 1;
+  else if (input.newStatus === "FAILED") failedDelta = 1;
+  // SKIPPED: no counter adjustment — SKIPPED rows do not affect successfulRows or failedRows
+
+  const combinedAfter =
+    batch.successfulRows + batch.failedRows + successDelta + failedDelta;
+  if (combinedAfter > batch.totalRows) {
+    throw new ImportBatchServiceError(
+      `Counter overflow: successfulRows + failedRows would exceed totalRows ` +
+      `(${batch.successfulRows} + ${batch.failedRows} + ${successDelta + failedDelta} > ${batch.totalRows}).`,
+      "COUNTER_OVERFLOW"
+    );
+  }
+
+  const updatedRow = await tx.importRow.update({
+    where: { id: input.rowId },
+    data: {
+      status:          input.newStatus,
+      errorMessage:    input.errorMessage    !== undefined ? input.errorMessage    : undefined,
+      createdEntityId: input.createdEntityId !== undefined ? input.createdEntityId : undefined,
+    },
+    select: ROW_SELECT,
+  });
+
+  if (successDelta > 0 || failedDelta > 0) {
+    await tx.importBatch.update({
+      where: { id: preview.batchId },
+      data: {
+        ...(successDelta > 0 ? { successfulRows: { increment: successDelta } } : {}),
+        ...(failedDelta  > 0 ? { failedRows:     { increment: failedDelta  } } : {}),
+      },
+    });
+  }
+
+  return updatedRow as RowDetail;
 }
 
 // ---------------------------------------------------------------------------
@@ -615,25 +547,16 @@ export async function updateRowStatus(
 
 export interface IncrementBatchCountersInput {
   batchId:    string;
-  successful: number;   // non-negative integer
-  failed:     number;   // non-negative integer
+  successful: number;
+  failed:     number;
 }
 
 /**
- * Atomically increment successfulRows / failedRows on a batch.
+ * Increment batch counters by the given amounts.
  *
- * This function is provided for bulk operations (e.g. a chunk of rows
- * processed atomically outside the per-row updateRowStatus path).  Callers
- * are responsible for ensuring the increments correspond to actual committed
- * row-status changes.
- *
- * IMPORTANT: Do not call this function for rows that were already processed
- * by updateRowStatus — that would double-count them.  For the standard
- * per-row execution path, use updateRowStatus exclusively, which handles
- * the counter increment atomically with the row status change.
- *
- * The combined invariant successfulRows + failedRows ≤ totalRows is enforced
- * transactionally under a FOR UPDATE lock on the batch row.
+ * WARNING: Do not double-count rows already processed by updateRowStatus.
+ * This function is intended for bulk adjustments only; calling it for rows
+ * that were individually updated via updateRowStatus will double-count them.
  */
 export async function incrementBatchCounters(
   input: IncrementBatchCountersInput
@@ -646,7 +569,6 @@ export async function incrementBatchCounters(
   }
 
   const updated = await prisma.$transaction(async (tx) => {
-    // Lock the batch row to serialise concurrent counter updates.
     const rows = await tx.$queryRaw<Array<{
       id: string;
       status: ImportBatchStatus;
@@ -668,11 +590,6 @@ export async function incrementBatchCounters(
     }
 
     const batch = rows[0]!;
-
-    // Guard: combined counters must not exceed totalRows.
-    //    Invariant: successfulRows + failedRows + (successful + failed) ≤ totalRows.
-    //    Checking individual counters is insufficient — a batch that is half
-    //    successful and half failed must not accept further increments.
     const combinedAfter =
       batch.successfulRows + batch.failedRows + input.successful + input.failed;
     if (combinedAfter > batch.totalRows) {
@@ -693,5 +610,226 @@ export async function incrementBatchCounters(
     });
   });
 
-  return updated;
+  return updated as BatchSummary;
+}
+
+// ---------------------------------------------------------------------------
+// Reset batch for retry (FAILED → PENDING_RETRY)
+// ---------------------------------------------------------------------------
+
+export interface ResetBatchForRetryResult {
+  batch: BatchSummary;
+  rowsReset: number;
+}
+
+/**
+ * Transactionally reset a FAILED batch for retry.
+ *
+ * - Only FAILED batches can be reset.
+ * - Enforces MAX_ATTEMPTS limit inside the transaction.
+ * - Resets FAILED rows to PENDING; leaves SUCCESS and SKIPPED rows unchanged.
+ * - Recalculates successfulRows from actual SUCCESS row count.
+ * - Resets failedRows to 0.
+ * - Clears leaseToken, leaseExpiresAt, executionError.
+ * - Transitions status to PENDING_RETRY.
+ */
+export async function resetBatchForRetry(
+  batchId: string,
+  maxAttempts: number
+): Promise<ResetBatchForRetryResult> {
+  const result = await prisma.$transaction(async (tx) => {
+    // Lock batch first
+    const batchRows = await tx.$queryRaw<Array<{
+      id: string;
+      status: ImportBatchStatus;
+      executionAttempts: number;
+      totalRows: number;
+    }>>`
+      SELECT "id", "status", "executionAttempts", "totalRows"
+      FROM   "import_batches"
+      WHERE  "id" = ${batchId}::uuid
+      FOR UPDATE
+    `;
+
+    if (batchRows.length === 0) {
+      throw new ImportBatchServiceError(
+        `Import batch "${batchId}" was not found.`,
+        "BATCH_NOT_FOUND"
+      );
+    }
+
+    const batch = batchRows[0]!;
+
+    if (batch.status !== "FAILED") {
+      throw new ImportBatchServiceError(
+        `Only FAILED batches can be reset for retry. Current status: ${batch.status}.`,
+        "INVALID_TRANSITION"
+      );
+    }
+
+    if (batch.executionAttempts >= maxAttempts) {
+      throw new ImportBatchServiceError(
+        `Batch has reached the maximum number of execution attempts (${maxAttempts}).`,
+        "MAX_ATTEMPTS_REACHED"
+      );
+    }
+
+    // Reset FAILED rows to PENDING
+    const resetResult = await tx.$executeRaw`
+      UPDATE "import_rows"
+      SET    "status" = 'PENDING'
+      WHERE  "batchId" = ${batchId}::uuid
+        AND  "status"  = 'FAILED'
+    `;
+
+    // Count actual SUCCESS rows for counter correction
+    const successCount = await tx.$queryRaw<Array<{ count: string }>>`
+      SELECT COUNT(*) as count
+      FROM   "import_rows"
+      WHERE  "batchId" = ${batchId}::uuid
+        AND  "status"  = 'SUCCESS'
+    `;
+    const successfulRows = Number(successCount[0]!.count);
+
+    const updated = await tx.importBatch.update({
+      where: { id: batchId },
+      data: {
+        status:         "PENDING_RETRY",
+        successfulRows,
+        failedRows:     0,
+        leaseToken:     null,
+        leaseExpiresAt: null,
+        executionError: null,
+        completedAt:    null,
+      },
+      select: BATCH_SELECT,
+    });
+
+    return { batch: updated as BatchSummary, rowsReset: resetResult };
+  });
+
+  return result;
+}
+
+// ---------------------------------------------------------------------------
+// Get batch summary with progress counters (no rows loaded)
+// ---------------------------------------------------------------------------
+
+/**
+ * Returns batch metadata plus live pending/skipped counts and a progress
+ * percentage.  Does NOT load row data — suitable for polling.
+ *
+ * progressPercent is null for PENDING batches (execution not yet started).
+ * For terminal batches it is 100 if all rows resolved, otherwise the actual
+ * processed fraction.
+ */
+export async function getBatchSummary(id: string): Promise<BatchProgress> {
+  const batch = await prisma.importBatch.findUnique({
+    where: { id },
+    select: BATCH_SELECT,
+  });
+
+  if (!batch) {
+    throw new ImportBatchServiceError(
+      `Import batch "${id}" was not found.`,
+      "BATCH_NOT_FOUND"
+    );
+  }
+
+  // Count pending and skipped rows in a single query
+  const counts = await prisma.importRow.groupBy({
+    by: ["status"],
+    where: { batchId: id },
+    _count: { id: true },
+  });
+
+  const countMap = new Map<string, number>();
+  for (const c of counts) countMap.set(c.status, c._count.id);
+
+  const pendingRows = countMap.get("PENDING") ?? 0;
+  const skippedRows = countMap.get("SKIPPED") ?? 0;
+
+  const b = batch as unknown as BatchSummary;
+  const processedRows = b.successfulRows + b.failedRows + skippedRows;
+  const progressPercent =
+    b.status === "PENDING" || b.status === "PENDING_RETRY"
+      ? null
+      : b.totalRows === 0
+      ? 100
+      : Math.round((processedRows / b.totalRows) * 100);
+
+  return {
+    ...b,
+    pendingRows,
+    skippedRows,
+    progressPercent,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// List rows for a batch (paginated, filterable)
+// ---------------------------------------------------------------------------
+
+export interface ListBatchRowsInput {
+  batchId: string;
+  status?: ImportRowStatus;
+  page?: number;
+  pageSize?: number;
+}
+
+export async function listBatchRows(
+  input: ListBatchRowsInput
+): Promise<PaginationResult<RowDetail>> {
+  const page     = Math.max(1, input.page ?? 1);
+  const pageSize = Math.min(PAGE_SIZE_MAX, Math.max(1, input.pageSize ?? PAGE_SIZE_DEFAULT));
+
+  // Verify batch exists
+  const batchExists = await prisma.importBatch.findUnique({
+    where: { id: input.batchId },
+    select: { id: true },
+  });
+  if (!batchExists) {
+    throw new ImportBatchServiceError(
+      `Import batch "${input.batchId}" was not found.`,
+      "BATCH_NOT_FOUND"
+    );
+  }
+
+  const where = {
+    batchId: input.batchId,
+    ...(input.status ? { status: input.status } : {}),
+  };
+
+  const [items, total] = await prisma.$transaction([
+    prisma.importRow.findMany({
+      where,
+      select:  ROW_SELECT,
+      orderBy: { rowNumber: "asc" },
+      skip:    (page - 1) * pageSize,
+      take:    pageSize,
+    }),
+    prisma.importRow.count({ where }),
+  ]);
+
+  return buildPaginationResult(items as RowDetail[], total, page, pageSize);
+}
+
+// ---------------------------------------------------------------------------
+// Get single row by ID
+// ---------------------------------------------------------------------------
+
+export async function getBatchRowById(rowId: string): Promise<RowDetail> {
+  const row = await prisma.importRow.findUnique({
+    where:  { id: rowId },
+    select: ROW_SELECT,
+  });
+
+  if (!row) {
+    throw new ImportBatchServiceError(
+      `Import row "${rowId}" was not found.`,
+      "ROW_NOT_FOUND"
+    );
+  }
+
+  return row as RowDetail;
 }

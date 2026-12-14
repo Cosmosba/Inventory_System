@@ -148,8 +148,9 @@ const SERIALIZED_ASSETS_TEMPLATE: TemplateSpec = {
  *     category must have isSerialized = false.
  *   - unit: defaults to "piece" if omitted.
  *   - minimumQuantity: integer ≥ 0.  Used for low-stock alerts.
- *   - Opening stock quantity is NOT in this template — stock balance imports
- *     are handled separately in a later stage.
+ *   - openingQuantity: integer ≥ 0.  If > 0, an ADJUSTMENT stock movement is
+ *     created atomically with the stock item to establish the opening balance.
+ *     Defaults to 0 if omitted.
  */
 const STOCK_ITEMS_TEMPLATE: TemplateSpec = {
   sheetName: "Stock Items",
@@ -159,12 +160,13 @@ const STOCK_ITEMS_TEMPLATE: TemplateSpec = {
     { header: "Category Name",       width: 22 },
     { header: "Unit",                width: 12 },
     { header: "Minimum Quantity",    width: 18 },
+    { header: "Opening Quantity",    width: 18 },
     { header: "Notes",               width: 35 },
   ],
   exampleRows: [
-    ["HP 85A Black Toner",    "TON-HP85A",   "Consumables", "piece",  5, "HP LaserJet toner cartridge"],
-    ["Cat6 Ethernet Cable 2m","CAB-CAT6-2M", "Cables",      "piece", 10, "2-metre patch cable"],
-    ["USB Keyboard",          "KBD-USB-STD", "Peripherals", "piece",  3, "Standard office keyboard"],
+    ["HP 85A Black Toner",    "TON-HP85A",   "Consumables", "piece",  5, 20, "HP LaserJet toner cartridge"],
+    ["Cat6 Ethernet Cable 2m","CAB-CAT6-2M", "Cables",      "piece", 10, 50, "2-metre patch cable"],
+    ["USB Keyboard",          "KBD-USB-STD", "Peripherals", "piece",  3,  0, "Standard office keyboard"],
   ],
 };
 

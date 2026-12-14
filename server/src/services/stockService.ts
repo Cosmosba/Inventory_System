@@ -655,3 +655,85 @@ export function isPrismaUniqueError(err: unknown): boolean {
     (err as { code: string }).code === "P2002"
   );
 }
+
+// ---------------------------------------------------------------------------
+// createStockItemCore — transaction-aware, used by importExecutionService
+// ---------------------------------------------------------------------------
+
+export interface CreateStockItemCoreInput {
+  name: string;
+  sku: string;
+  categoryId?: string | null;
+  unit?: string | null;
+  minimumQuantity?: number | null;
+  notes?: string | null;
+  /** Opening quantity ≥ 0. If > 0, an ADJUSTMENT movement is created atomically. */
+  openingQuantity?: number | null;
+}
+
+type PrismaTx = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
+
+/**
+ * Create a stock item and, if openingQuantity > 0, an ADJUSTMENT movement
+ * inside an already-open transaction.
+ *
+ * The caller is responsible for:
+ *   - Verifying the category exists and is non-serialized before calling.
+ *   - Retrying on isSkuUniqueViolation (P2002 on stock_items_sku_key) is NOT
+ *     done here — SKU duplicates are domain conflicts, not retryable.
+ *
+ * Returns the created stock item id.
+ */
+export async function createStockItemCore(
+  input: CreateStockItemCoreInput,
+  initiatorUserId: string | null,
+  tx: PrismaTx
+): Promise<{ id: string }> {
+  const openingQty = input.openingQuantity ?? 0;
+
+  const created = await tx.stockItem.create({
+    data: {
+      name:            input.name.trim(),
+      sku:             input.sku.trim().toUpperCase(),
+      categoryId:      input.categoryId ?? null,
+      unit:            input.unit?.trim() || "piece",
+      currentQuantity: openingQty,
+      minimumQuantity: input.minimumQuantity ?? 0,
+      notes:           input.notes?.trim() ?? null,
+    },
+    select: { id: true },
+  });
+
+  await writeAuditTx(
+    {
+      userId:     initiatorUserId,
+      action:     "CREATE_STOCK_ITEM",
+      entityType: "stock_item",
+      entityId:   created.id,
+      newValues:  {
+        name:            input.name.trim(),
+        sku:             input.sku.trim().toUpperCase(),
+        unit:            input.unit?.trim() || "piece",
+        minimumQuantity: input.minimumQuantity ?? 0,
+        openingQuantity: openingQty,
+      },
+    },
+    tx
+  );
+
+  if (openingQty > 0) {
+    await tx.stockMovement.create({
+      data: {
+        stockItemId:     created.id,
+        movementType:    "ADJUSTMENT",
+        quantity:        openingQty,
+        quantityBefore:  0,
+        quantityAfter:   openingQty,
+        notes:           "Opening balance from import",
+        performedByUserId: initiatorUserId,
+      },
+    });
+  }
+
+  return created;
+}

@@ -1,5 +1,8 @@
 import prisma from "../config/database.js";
 import { writeAuditTx } from "./auditService.js";
+import type { PrismaClient } from "../../generated/prisma/client.js";
+
+type PrismaTx = Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0];
 import { buildPaginationResult, PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX } from "../utils/pagination.js";
 import type { PaginationResult } from "../utils/pagination.js";
 
@@ -97,6 +100,43 @@ export interface CreateAssetCategoryInput {
   tagPrefix?: string;
   isSerialized?: boolean;
   description?: string;
+}
+
+/**
+ * Transaction-aware core: creates an asset category + audit log inside an
+ * already-open transaction.  Used by importExecutionService.
+ * Caller must have already validated prefix format and serialized/prefix rules.
+ */
+export async function createAssetCategoryCore(
+  input: CreateAssetCategoryInput,
+  initiatorUserId: string | null,
+  tx: PrismaTx
+): Promise<{ id: string }> {
+  const isSerialized = input.isSerialized ?? true;
+  const tagPrefix    = input.tagPrefix ? input.tagPrefix.trim().toUpperCase() : null;
+
+  const created = await tx.assetCategory.create({
+    data: {
+      name:         input.name.trim(),
+      tagPrefix:    tagPrefix ?? null,
+      isSerialized,
+      description:  input.description?.trim() ?? null,
+    },
+    select: { id: true },
+  });
+
+  await writeAuditTx(
+    {
+      userId:     initiatorUserId,
+      action:     "CREATE_ASSET_CATEGORY",
+      entityType: "asset_category",
+      entityId:   created.id,
+      newValues:  { name: input.name.trim(), tagPrefix, isSerialized },
+    },
+    tx
+  );
+
+  return created;
 }
 
 export async function createAssetCategory(

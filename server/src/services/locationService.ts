@@ -1,5 +1,8 @@
 import prisma from "../config/database.js";
 import { writeAuditTx } from "./auditService.js";
+import type { PrismaClient } from "../../generated/prisma/client.js";
+
+type PrismaTx = Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0];
 import { buildPaginationResult, PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX } from "../utils/pagination.js";
 import type { PaginationResult } from "../utils/pagination.js";
 
@@ -97,6 +100,40 @@ export interface CreateLocationInput {
   building?: string;
   room?: string;
   departmentId?: string;
+}
+
+/**
+ * Transaction-aware core: creates a location + audit log inside an
+ * already-open transaction.  Used by importExecutionService.
+ * Does NOT perform the pre-tx department existence check — caller is responsible.
+ */
+export async function createLocationCore(
+  input: CreateLocationInput,
+  initiatorUserId: string | null,
+  tx: PrismaTx
+): Promise<{ id: string }> {
+  const created = await tx.location.create({
+    data: {
+      name:         input.name.trim(),
+      building:     input.building?.trim() ?? null,
+      room:         input.room?.trim() ?? null,
+      departmentId: input.departmentId ?? null,
+    },
+    select: { id: true },
+  });
+
+  await writeAuditTx(
+    {
+      userId:     initiatorUserId,
+      action:     "CREATE_LOCATION",
+      entityType: "location",
+      entityId:   created.id,
+      newValues:  { name: input.name.trim(), building: input.building?.trim() ?? null, room: input.room?.trim() ?? null },
+    },
+    tx
+  );
+
+  return created;
 }
 
 export async function createLocation(

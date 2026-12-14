@@ -63,6 +63,7 @@ enum MaintenanceStatus {
 
 enum ImportBatchStatus {
   PENDING
+  PENDING_RETRY
   IN_PROGRESS
   COMPLETED
   COMPLETED_WITH_ERRORS
@@ -738,17 +739,25 @@ model AuditLog {
 // =============================================================================
 
 model ImportBatch {
-  id               String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  fileName         String            @db.VarChar(255)
+  id                String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  fileName          String            @db.VarChar(255)
   /// e.g. assets, stock_items, employees
-  entityType       String            @db.VarChar(100)
-  totalRows        Int
-  successfulRows   Int               @default(0)
-  failedRows       Int               @default(0)
-  status           ImportBatchStatus @default(PENDING)
-  importedByUserId String?           @db.Uuid
-  createdAt        DateTime          @default(now()) @db.Timestamptz
-  completedAt      DateTime?         @db.Timestamptz
+  entityType        String            @db.VarChar(100)
+  totalRows         Int
+  successfulRows    Int               @default(0)
+  failedRows        Int               @default(0)
+  status            ImportBatchStatus @default(PENDING)
+  importedByUserId  String?           @db.Uuid
+  createdAt         DateTime          @default(now()) @db.Timestamptz
+  completedAt       DateTime?         @db.Timestamptz
+  /// Opaque UUID token identifying the current lease holder
+  leaseToken        String?           @db.Uuid
+  /// Wall-clock expiry of the current lease
+  leaseExpiresAt    DateTime?         @db.Timestamptz
+  /// Number of logical user-initiated execution attempts (not lease acquisitions)
+  executionAttempts Int               @default(0)
+  /// Last execution error message (cleared on retry reset)
+  executionError    String?           @db.Text
 
   importedBy User?        @relation(fields: [importedByUserId], references: [id])
   rows       ImportRow[]
@@ -766,6 +775,10 @@ model ImportRow {
   rowNumber       Int
   /// Original Excel row data preserved exactly as supplied
   rawData         Json
+  /// Resolved FK UUIDs written by the validation service.
+  /// Keys: categoryId, departmentId, locationId, managerEmployeeId, assigneeId.
+  /// Null until validation has been run and persisted.
+  resolvedData    Json?
   status          ImportRowStatus @default(PENDING)
   errorMessage    String?       @db.Text
   /// UUID of the entity created from this row, if successful

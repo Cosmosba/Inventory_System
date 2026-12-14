@@ -9,6 +9,6 @@
     "outDir": "dist",
     "types": ["node", "express", "cookie-parser", "cors"]
   },
-  "include": ["src/**/*"],
+  "include": ["src/**/*", "prisma.config.ts"],
   "exclude": ["node_modules", "dist", "generated"]
 }

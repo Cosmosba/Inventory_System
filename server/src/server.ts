@@ -2,6 +2,7 @@ import "dotenv/config";
 import http from "http";
 import app from "./app.js";
 import prisma from "./config/database.js";
+import { closeRecoveryPool } from "./config/recoveryPool.js";
 
 const PORT = process.env.PORT ?? "5000";
 const HOST = process.env.HOST ?? "127.0.0.1";
@@ -38,6 +39,13 @@ async function start(): Promise<void> {
         console.log("Database disconnected");
       } catch (disconnectErr) {
         console.error("Error disconnecting database:", (disconnectErr as Error).message);
+      }
+
+      try {
+        await closeRecoveryPool();
+        console.log("Recovery pool closed");
+      } catch (poolErr) {
+        console.error("Error closing recovery pool:", (poolErr as Error).message);
       }
 
       process.exit(err ? 1 : 0);

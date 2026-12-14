@@ -4,6 +4,9 @@ import { generateAssetTag, MAX_TAG_RETRIES, AssetTagError } from "./assetTagServ
 import { buildPaginationResult, PAGE_SIZE_DEFAULT, PAGE_SIZE_MAX } from "../utils/pagination.js";
 import type { PaginationResult } from "../utils/pagination.js";
 import type { AssetStatus, AssetCondition } from "../../generated/prisma/enums.js";
+import type { PrismaClient } from "../../generated/prisma/client.js";
+
+type PrismaTx = Parameters<Parameters<PrismaClient["$transaction"]>[0]>[0];
 
 export class AssetServiceError extends Error {
   constructor(message: string, public readonly code: string) {
@@ -79,7 +82,6 @@ export async function listAssets(
   const page = Math.max(1, input.page ?? 1);
   const pageSize = Math.min(PAGE_SIZE_MAX, Math.max(1, input.pageSize ?? PAGE_SIZE_DEFAULT));
 
-  // Build where clause
   const where: Record<string, unknown> = {};
   if (input.status) where.status = input.status;
   if (input.categoryId) where.categoryId = input.categoryId;
@@ -102,7 +104,6 @@ export async function listAssets(
     ];
   }
 
-  // Build orderBy
   const sortField = SORTABLE_FIELDS[input.sortBy ?? ""] ?? "createdAt";
   const sortOrder = input.sortOrder === "asc" ? "asc" : "desc";
   const orderBy = [{ [sortField]: sortOrder }];
@@ -130,7 +131,6 @@ export async function getAssetById(id: string) {
     where: { id },
     select: {
       ...ASSET_SELECT,
-      // Include assignment history count for detail view
       assignments: {
         where: { returnedAt: { not: null } },
         orderBy: { assignedAt: "desc" },
@@ -181,7 +181,6 @@ export async function registerAsset(
   input: RegisterAssetInput,
   initiatorUserId: string
 ) {
-  // 1. Validate category exists and is serialized with a valid prefix.
   const category = await prisma.assetCategory.findUnique({ where: { id: input.categoryId } });
   if (!category) throw new AssetServiceError("Asset category not found.", "CATEGORY_NOT_FOUND");
   if (!category.isSerialized) {
@@ -197,7 +196,6 @@ export async function registerAsset(
     );
   }
 
-  // 2. Validate optional FK references before entering the retry loop.
   if (input.currentLocationId) {
     const loc = await prisma.location.findUnique({ where: { id: input.currentLocationId } });
     if (!loc) throw new AssetServiceError("Location not found.", "LOCATION_NOT_FOUND");
@@ -210,7 +208,6 @@ export async function registerAsset(
   const year = new Date().getFullYear();
   const prefix = category.tagPrefix;
 
-  // 3. Retry loop — only retries on asset_tag P2002.
   let lastError: unknown;
   for (let attempt = 0; attempt < MAX_TAG_RETRIES; attempt++) {
     const assetTag = await generateAssetTag(input.categoryId, prefix, year);
@@ -262,10 +259,8 @@ export async function registerAsset(
     } catch (err) {
       if (isAssetTagUniqueViolation(err)) {
         lastError = err;
-        // Retry with a new sequence allocation.
         continue;
       }
-      // Not a tag collision — propagate immediately.
       throw err;
     }
   }
@@ -302,7 +297,6 @@ export async function updateAsset(
   const existing = await prisma.asset.findUnique({ where: { id } });
   if (!existing) throw new AssetServiceError("Asset not found.", "ASSET_NOT_FOUND");
 
-  // Prevent updates on retired/disposed assets for most fields.
   if (existing.status === "RETIRED" || existing.status === "DISPOSED") {
     throw new AssetServiceError(
       "Cannot update a retired or disposed asset.",
@@ -310,7 +304,6 @@ export async function updateAsset(
     );
   }
 
-  // Validate FK references.
   if (input.currentLocationId) {
     const loc = await prisma.location.findUnique({ where: { id: input.currentLocationId } });
     if (!loc) throw new AssetServiceError("Location not found.", "LOCATION_NOT_FOUND");
@@ -466,13 +459,17 @@ export async function disposeAsset(id: string, initiatorUserId: string) {
 }
 
 // ---------------------------------------------------------------------------
-// Helpers
+// Helpers — unique constraint detection
 // ---------------------------------------------------------------------------
 
 /**
- * Returns true only when the error is a Prisma P2002 on the asset_tag
+ * Returns true only when the error is a Prisma P2002 on the assets_assetTag_key
  * unique constraint. Other P2002 violations (e.g. serialNumber) must NOT
  * trigger a tag retry.
+ *
+ * @prisma/adapter-pg 7.x surfaces the constraint name at:
+ *   err.meta.driverAdapterError.cause.constraint.index
+ * The legacy meta.target path is also checked for forward-compatibility.
  */
 export function isAssetTagUniqueViolation(err: unknown): boolean {
   if (
@@ -483,11 +480,17 @@ export function isAssetTagUniqueViolation(err: unknown): boolean {
   ) {
     return false;
   }
-  const meta = (err as { meta?: { target?: string | string[] } }).meta;
-  if (!meta) return false;
-  const target = meta.target;
-  if (Array.isArray(target)) return target.includes("assetTag") || target.includes("assets_assetTag_key");
-  if (typeof target === "string") return target.includes("assetTag") || target.includes("assets_assetTag_key");
+  const e = err as Record<string, unknown>;
+  // adapter-pg path (Prisma 7 + @prisma/adapter-pg)
+  const dae = (e.meta as Record<string, unknown> | undefined)
+    ?.driverAdapterError as Record<string, unknown> | undefined;
+  const constraintIdx = (dae?.cause as Record<string, unknown> | undefined)
+    ?.constraint as Record<string, unknown> | undefined;
+  if (constraintIdx?.index === "assets_assetTag_key") return true;
+  // legacy meta.target path
+  const target = (e.meta as Record<string, unknown> | undefined)?.target;
+  if (Array.isArray(target)) return target.some((t) => String(t).includes("assetTag") || String(t) === "assets_assetTag_key");
+  if (typeof target === "string") return target.includes("assetTag") || target === "assets_assetTag_key";
   return false;
 }
 
@@ -500,10 +503,93 @@ export function isSerialNumberUniqueViolation(err: unknown): boolean {
   ) {
     return false;
   }
-  const meta = (err as { meta?: { target?: string | string[] } }).meta;
-  if (!meta) return false;
-  const target = meta.target;
-  if (Array.isArray(target)) return target.includes("serialNumber") || target.includes("assets_serialNumber_key");
-  if (typeof target === "string") return target.includes("serialNumber") || target.includes("assets_serialNumber_key");
+  const e = err as Record<string, unknown>;
+  // adapter-pg path
+  const dae = (e.meta as Record<string, unknown> | undefined)
+    ?.driverAdapterError as Record<string, unknown> | undefined;
+  const constraintIdx = (dae?.cause as Record<string, unknown> | undefined)
+    ?.constraint as Record<string, unknown> | undefined;
+  if (constraintIdx?.index === "assets_serialNumber_key") return true;
+  // legacy meta.target path
+  const target = (e.meta as Record<string, unknown> | undefined)?.target;
+  if (Array.isArray(target)) return target.some((t) => String(t).includes("serialNumber") || String(t) === "assets_serialNumber_key");
+  if (typeof target === "string") return target.includes("serialNumber") || target === "assets_serialNumber_key";
   return false;
+}
+
+// ---------------------------------------------------------------------------
+// createAssetCore — transaction-aware, used by importExecutionService
+// ---------------------------------------------------------------------------
+
+export interface CreateAssetCoreInput {
+  /** Pre-generated asset tag (caller handles retry loop on collision). */
+  assetTag: string;
+  name: string;
+  categoryId: string;
+  serialNumber?: string | null;
+  manufacturer?: string | null;
+  model?: string | null;
+  purchaseDate?: string | null;
+  purchaseCost?: number | null;
+  warrantyExpiryDate?: string | null;
+  condition?: AssetCondition;
+  currentLocationId?: string | null;
+  currentDepartmentId?: string | null;
+  currentAssigneeId?: string | null;
+  notes?: string | null;
+}
+
+/**
+ * Insert an asset + audit log inside an already-open transaction.
+ *
+ * The caller is responsible for:
+ *   - Generating the assetTag (via generateAssetTag) BEFORE opening the tx.
+ *   - Retrying on isAssetTagUniqueViolation (P2002 on assets_assetTag_key).
+ *   - NOT retrying on isSerialNumberUniqueViolation — that is a domain conflict.
+ */
+export async function createAssetCore(
+  input: CreateAssetCoreInput,
+  initiatorUserId: string | null,
+  tx: PrismaTx
+): Promise<{ id: string }> {
+  const created = await tx.asset.create({
+    data: {
+      assetTag:            input.assetTag,
+      serialNumber:        input.serialNumber?.trim() ?? null,
+      name:                input.name.trim(),
+      categoryId:          input.categoryId,
+      manufacturer:        input.manufacturer?.trim() ?? null,
+      model:               input.model?.trim() ?? null,
+      purchaseDate:        input.purchaseDate ? new Date(input.purchaseDate) : null,
+      purchaseCost:        input.purchaseCost ?? null,
+      warrantyExpiryDate:  input.warrantyExpiryDate ? new Date(input.warrantyExpiryDate) : null,
+      condition:           input.condition ?? "NEW",
+      status:              "AVAILABLE",
+      currentLocationId:   input.currentLocationId ?? null,
+      currentDepartmentId: input.currentDepartmentId ?? null,
+      currentAssigneeId:   input.currentAssigneeId ?? null,
+      notes:               input.notes?.trim() ?? null,
+    },
+    select: { id: true },
+  });
+
+  await writeAuditTx(
+    {
+      userId:     initiatorUserId,
+      action:     "REGISTER_ASSET",
+      entityType: "asset",
+      entityId:   created.id,
+      newValues:  {
+        assetTag:     input.assetTag,
+        name:         input.name.trim(),
+        categoryId:   input.categoryId,
+        serialNumber: input.serialNumber?.trim() ?? null,
+        condition:    input.condition ?? "NEW",
+        status:       "AVAILABLE",
+      },
+    },
+    tx
+  );
+
+  return created;
 }

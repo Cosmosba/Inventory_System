@@ -871,11 +871,12 @@ describe("ImportBatch and ImportRow enums match Prisma generated enums", async (
   const { ImportBatchStatus, ImportRowStatus } = await import("../../generated/prisma/enums.js");
 
   it("ImportBatchStatus has PENDING",               () => assert.equal(ImportBatchStatus.PENDING,               "PENDING"));
+  it("ImportBatchStatus has PENDING_RETRY",         () => assert.equal(ImportBatchStatus.PENDING_RETRY,         "PENDING_RETRY"));
   it("ImportBatchStatus has IN_PROGRESS",           () => assert.equal(ImportBatchStatus.IN_PROGRESS,           "IN_PROGRESS"));
   it("ImportBatchStatus has COMPLETED",             () => assert.equal(ImportBatchStatus.COMPLETED,             "COMPLETED"));
   it("ImportBatchStatus has COMPLETED_WITH_ERRORS", () => assert.equal(ImportBatchStatus.COMPLETED_WITH_ERRORS, "COMPLETED_WITH_ERRORS"));
   it("ImportBatchStatus has FAILED",                () => assert.equal(ImportBatchStatus.FAILED,                "FAILED"));
-  it("ImportBatchStatus has exactly 5 values",      () => assert.equal(Object.keys(ImportBatchStatus).length,  5));
+  it("ImportBatchStatus has exactly 6 values",      () => assert.equal(Object.keys(ImportBatchStatus).length,  6));
 
   it("ImportRowStatus has PENDING",  () => assert.equal(ImportRowStatus.PENDING,  "PENDING"));
   it("ImportRowStatus has SUCCESS",  () => assert.equal(ImportRowStatus.SUCCESS,  "SUCCESS"));

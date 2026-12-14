@@ -17,6 +17,7 @@ import purchasesRouter from "./routes/purchases.js";
 import assignmentsRouter from "./routes/assignments.js";
 import maintenanceRouter from "./routes/maintenance.js";
 import importsRouter from "./routes/imports.js";
+import reportsRouter from "./routes/reports.js";
 
 const app = express();
 
@@ -60,6 +61,7 @@ app.use("/api/purchases", purchasesRouter);
 app.use("/api/assignments", assignmentsRouter);
 app.use("/api/maintenance", maintenanceRouter);
 app.use("/api/imports", importsRouter);
+app.use("/api/reports", reportsRouter);
 
 app.use((_req: Request, res: Response) => {
   res.status(404).json({ success: false, message: "Route not found" });

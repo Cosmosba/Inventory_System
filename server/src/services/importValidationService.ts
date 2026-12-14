@@ -169,6 +169,7 @@ const FIELD_DEFS: Record<ImportCategory, FieldDef[]> = {
     { templateHeader: "Category Name",    field: "categoryId",      required: false, type: "string",  fkRef: { entity: "assetCategory", required: false } },
     { templateHeader: "Unit",             field: "unit",            required: false, type: "string",  maxLength: 50 },
     { templateHeader: "Minimum Quantity", field: "minimumQuantity", required: false, type: "integer" },
+    { templateHeader: "Opening Quantity", field: "openingQuantity", required: false, type: "integer" },
     { templateHeader: "Notes",            field: "notes",           required: false, type: "string",  maxLength: 2000 },
   ]),
 
@@ -630,7 +631,8 @@ async function runDatabaseChecks(
   category: ImportCategory,
   defs: FieldDef[],
   headerMap: Map<string, string>,
-  rowResults: RowValidationResult[]
+  rowResults: RowValidationResult[],
+  dbRows: RowDetail[]
 ): Promise<void> {
   // ---- FK resolution -------------------------------------------------------
 
@@ -786,8 +788,12 @@ async function runDatabaseChecks(
         const matches = employeeByNumCache.get(v) ?? [];
         const colDisplay = displayCol(mgrDef.templateHeader);
         if (matches.length === 0) {
-          rowResults[r.rowIndex]!.issues.push({ severity: "WARNING", code: "REFERENCE_NOT_FOUND", column: colDisplay,
-            message: `No employee with number "${v}" was found. The manager field will be left empty.`, value: truncate(v) });
+          // Correction A: An explicitly supplied but unresolved manager is an ERROR.
+          // An omitted manager (v === "") is handled above and is valid.
+          // Silently discarding a supplied employee number would create a department
+          // with no manager when the user explicitly requested one.
+          rowResults[r.rowIndex]!.issues.push({ severity: "ERROR", code: "REFERENCE_NOT_FOUND", column: colDisplay,
+            message: `No employee with number "${v}" was found. Correct the employee number or remove it.`, value: truncate(v) });
           resolvedEmpByNum.set(r.rowIndex, null);
         } else {
           // employeeNumber is @unique — at most 1 match
@@ -807,6 +813,62 @@ async function runDatabaseChecks(
     await validateAssetTags(rows, defs, headerMap, rowResults, resolvedCatPrefix);
     // Run within-workbook tag conflict detection now that we have category prefixes
     detectAssetTagWithinWorkbookConflict(rows, defs, headerMap, rowResults, resolvedCatPrefix);
+  }
+
+  // ---- Persist resolved FK UUIDs to resolvedData --------------------------
+  // Write resolved UUIDs back to each import_row.resolvedData so execution
+  // can consume them without re-resolving or treating Excel names as UUIDs.
+  // Only rows that have no ERROR issues get a non-null resolvedData written;
+  // rows with errors get resolvedData cleared to null to prevent stale data.
+  // This runs in a single batch UPDATE per row to keep it efficient.
+
+  const resolvedUpdates: Array<{ rowId: string; resolvedData: Record<string, string | null> | null }> = [];
+
+  for (const r of rows) {
+    const rowResult = rowResults[r.rowIndex]!;
+    const hasError = rowResult.issues.some((i) => i.severity === "ERROR");
+    const dbRow = dbRows[r.rowIndex]!;
+
+    if (hasError) {
+      // Clear any stale resolved data so execution cannot use it
+      resolvedUpdates.push({ rowId: dbRow.id, resolvedData: null });
+    } else {
+      // Build resolved map — only include keys that were actually resolved
+      const resolved: Record<string, string | null> = {};
+
+      if (resolvedCategory.has(r.rowIndex)) {
+        resolved.categoryId = resolvedCategory.get(r.rowIndex) ?? null;
+      }
+      if (resolvedDept.has(r.rowIndex)) {
+        // Field name differs by category
+        const fieldName = category === "serialized_assets" ? "currentDepartmentId" : "departmentId";
+        resolved[fieldName] = resolvedDept.get(r.rowIndex) ?? null;
+      }
+      if (resolvedLocation.has(r.rowIndex)) {
+        const fieldName = category === "serialized_assets" ? "currentLocationId" : "locationId";
+        resolved[fieldName] = resolvedLocation.get(r.rowIndex) ?? null;
+      }
+      if (resolvedEmpByNum.has(r.rowIndex)) {
+        resolved.managerEmployeeId = resolvedEmpByNum.get(r.rowIndex) ?? null;
+      }
+
+      resolvedUpdates.push({ rowId: dbRow.id, resolvedData: resolved });
+    }
+  }
+
+  // Persist in a single transaction
+  // Skip rows whose id is not a valid UUID (unit-test scenario with synthetic ids).
+  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const persistableUpdates = resolvedUpdates.filter(({ rowId }) => UUID_RE.test(rowId));
+  if (persistableUpdates.length > 0) {
+    await prisma.$transaction(
+      persistableUpdates.map(({ rowId, resolvedData }) =>
+        prisma.importRow.update({
+          where: { id: rowId },
+          data: { resolvedData: resolvedData === null ? "DbNull" : (resolvedData as object) },
+        })
+      )
+    );
   }
 }
 
@@ -1293,7 +1355,7 @@ export async function validateBatch(
 
   // ---- Phase 3: Database checks (read-only) -------------------------------
 
-  await runDatabaseChecks(rowData, category, defs, headerMap, rowResults);
+  await runDatabaseChecks(rowData, category, defs, headerMap, rowResults, dbRows);
 
   // ---- Compute status per row --------------------------------------------
 
