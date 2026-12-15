@@ -844,7 +844,8 @@ describe("importTemplateService — full column audit", async () => {
   it("si: no opening qty",        () => assert.ok(!h("stock_items").some(x => /opening.*qty|qty.*opening/i.test(x))));
 
   // employees
-  it("emp: Employee Number *",    () => assert.ok(h("employees").includes("Employee Number *")));
+  // Employee Number is optional (project decision) — no required marker.
+  it("emp: Employee Number (optional)", () => assert.ok(h("employees").includes("Employee Number") && !h("employees").includes("Employee Number *")));
   it("emp: First Name *",         () => assert.ok(h("employees").includes("First Name *")));
   it("emp: Last Name *",          () => assert.ok(h("employees").includes("Last Name *")));
   it("emp: Email *",              () => assert.ok(h("employees").includes("Email *")));

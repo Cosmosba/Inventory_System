@@ -581,10 +581,10 @@ describe("login — isActive check", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 15. revokeAllSessions — deactivation reuses existing function
+// 15. revokeAllSessionsTx — deactivation reuses existing function
 // ---------------------------------------------------------------------------
 
-describe("deactivateUser — revokeAllSessions reuse", () => {
+describe("deactivateUser — revokeAllSessionsTx reuse", () => {
   function buildRevokeAllArgs(userId: string) {
     return { where: { userId, revokedAt: null }, data: { revokedAt: new Date() } };
   }
@@ -791,7 +791,7 @@ describe("revokeAllSessionsTx — transaction-scoped argument contract", () => {
     };
   }
 
-  it("uses the same where clause as revokeAllSessions", () => {
+  it("uses the same where clause as revokeAllSessionsTx", () => {
     const args = buildTxRevokeArgs("target-user");
     assert.equal(args.where.userId, "target-user");
     assert.equal(args.where.revokedAt, null);

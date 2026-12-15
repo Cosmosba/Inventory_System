@@ -18,7 +18,8 @@
  *   "locationId"                 → pre-resolved location UUID
  *   "assigneeId"                 → pre-resolved employee UUID
  *   "Notes"                      → notes
- *   "_preservedAssetTag"         → preserved tag (skips generation)
+ *   "Asset Tag"                  → supplied tag; preserved when resolvedData.preservedAssetTag
+ *                                  confirms it (F-6 — replaces the unwired "_preservedAssetTag" hook)
  */
 
 import "dotenv/config";
@@ -369,7 +370,7 @@ describe("[DB-LIVE] T04: duplicate serial number → row FAILED", async () => {
 // ---------------------------------------------------------------------------
 
 describe("[DB-LIVE] T05: preserved asset tag is used when supplied", async () => {
-  it("_preservedAssetTag in rawData → asset created with that exact tag", async () => {
+  it("validated supplied Asset Tag → asset created with that exact tag", async () => {
     const { id: catId, prefix } = await dbCreateCategory();
     const year = new Date().getFullYear();
     const preservedTag = `${prefix}-${year}-0042`;
@@ -378,8 +379,8 @@ describe("[DB-LIVE] T05: preserved asset tag is used when supplied", async () =>
     const rowId = await dbCreateRow(batchId, 2, {
       "Asset Name *":       `T05 Preserved ${ts()}`,
       "Condition *":        "GOOD",
-      "_preservedAssetTag": preservedTag,
-    }, "PENDING", { categoryId: catId });
+      "Asset Tag":          preservedTag,
+    }, "PENDING", { categoryId: catId, preservedAssetTag: preservedTag });
 
     const outcome = await runExecuteBatch(batchId);
     assert.equal(outcome.status, "COMPLETED");

@@ -133,6 +133,8 @@ export interface RowDetail {
   resolvedData?: unknown;
   status: ImportRowStatus;
   errorMessage: string | null;
+  /** Execution notes, e.g. supplied Asset Tag preserved/replaced (F-6). */
+  executionNotes?: unknown;
   createdEntityId: string | null;
   createdAt: Date;
 }
@@ -169,6 +171,7 @@ const ROW_SELECT = {
   resolvedData: true,
   status: true,
   errorMessage: true,
+  executionNotes: true,
   createdEntityId: true,
   createdAt: true,
 } as const;

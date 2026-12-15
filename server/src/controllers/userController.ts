@@ -9,7 +9,6 @@ import {
   deactivateUser,
   UserServiceError,
 } from "../services/userService.js";
-import { revokeAllSessions } from "../services/sessionService.js";
 
 const createUserSchema = z.object({
   username: z
@@ -19,24 +18,37 @@ const createUserSchema = z.object({
     .regex(/^[a-zA-Z0-9_.-]+$/, "username may only contain letters, digits, _ . -"),
   email: z.string().email("email must be a valid email address").max(255),
   employeeId: z.string().uuid("employeeId must be a valid UUID"),
-});
+  // F-1: an explicit role is required. Only role names are accepted (never
+  // IDs); the service checks it against ASSIGNABLE_ROLE_NAMES and the roles
+  // table, so ADMIN or unknown names are refused.
+  role: z
+    .string({ error: (iss) => (iss.input === undefined ? "role is required" : "role must be a role name") })
+    .min(1, "role is required")
+    .max(100),
+})
+  // Unknown fields (e.g. roleId, roles, permissions, isActive,
+  // mustChangePassword, password) are rejected rather than silently ignored.
+  .strict();
 
 export async function createUserAccount(req: Request, res: Response): Promise<void> {
   const parsed = createUserSchema.safeParse(req.body);
   if (!parsed.success) {
+    const flat = parsed.error.flatten();
     res.status(400).json({
       success: false,
       message: "Validation failed",
-      errors: parsed.error.flatten().fieldErrors,
+      // formErrors carries e.g. "Unrecognized key: \"roleId\"" from .strict().
+      errors: flat.formErrors.length > 0 ? { ...flat.fieldErrors, body: flat.formErrors } : flat.fieldErrors,
     });
     return;
   }
 
   try {
-    const result = await createUser(parsed.data);
+    const result = await createUser(parsed.data, req.user!.id);
 
-    // Return the default password to the administrator once only.
-    // It is never stored in plaintext and never appears in any other endpoint.
+    // The transaction has committed. Return the temporary password to the
+    // administrator once only: it is never stored in plaintext and never
+    // appears in any other endpoint, log or audit record.
     res.status(201).json({
       success: true,
       message: "User account created successfully",
@@ -49,15 +61,40 @@ export async function createUserAccount(req: Request, res: Response): Promise<vo
           isActive: result.isActive,
           mustChangePassword: result.mustChangePassword,
           createdAt: result.createdAt,
+          role: result.role,
         },
         // Shown to the administrator once only — not persisted, not logged.
-        defaultPassword: result.defaultPassword,
+        temporaryPassword: result.temporaryPassword,
       },
     });
   } catch (err) {
     if (err instanceof UserServiceError) {
       if (err.code === "EMPLOYEE_NOT_FOUND") {
         res.status(404).json({ success: false, message: err.message });
+        return;
+      }
+      if (err.code === "EMPLOYEE_NOT_ACTIVE") {
+        // Same status/convention as assignments (EMPLOYEE_NOT_ACTIVE → 422).
+        res.status(422).json({
+          success: false,
+          code: err.code,
+          message: err.message,
+          errors: { employeeId: [err.message] },
+        });
+        return;
+      }
+      if (err.code === "ROLE_NOT_ASSIGNABLE") {
+        res.status(400).json({
+          success: false,
+          code: err.code,
+          message: err.message,
+          errors: { role: [err.message] },
+        });
+        return;
+      }
+      if (err.code === "ROLE_NOT_CONFIGURED" || err.code === "ROLE_MISCONFIGURED") {
+        // Server-side configuration fault, not a client error. Nothing was created.
+        res.status(500).json({ success: false, code: err.code, message: err.message });
         return;
       }
     }
@@ -118,20 +155,19 @@ export async function resetPassword(req: Request, res: Response): Promise<void> 
   const initiatorUserId = req.user!.id;
 
   try {
+    // Password update, session revocation and audit entry are one
+    // transaction inside the service: on any failure (including revocation)
+    // nothing changes, the error propagates to the global handler (500) and
+    // no password is returned.
     const result = await resetUserPassword(targetUserId, initiatorUserId);
-
-    // Revoke all sessions for the target user so they must re-authenticate.
-    // This is not fire-and-forget: if revocation fails the error propagates
-    // to the global handler (500). The password update is already committed,
-    // but the administrator is informed rather than receiving a false success.
-    await revokeAllSessions(targetUserId);
 
     res.status(200).json({
       success: true,
       message: "Password reset successfully",
       data: {
-        // Returned to the administrator once only — not persisted, not logged.
-        defaultPassword: result.defaultPassword,
+        // Random temporary password, returned to the administrator once only —
+        // not persisted, not logged. Same key as account creation.
+        temporaryPassword: result.temporaryPassword,
       },
     });
   } catch (err) {
@@ -144,18 +180,6 @@ export async function resetPassword(req: Request, res: Response): Promise<void> 
         res.status(422).json({ success: false, message: err.message });
         return;
       }
-      // generateDefaultPassword validation errors surface as plain Error instances
-      // with a message matching the established pattern — re-throw as 422.
-    }
-
-    // generateDefaultPassword throws a plain Error for invalid names
-    if (err instanceof Error && err.message.includes("first name")) {
-      res.status(422).json({ success: false, message: err.message });
-      return;
-    }
-    if (err instanceof Error && err.message.includes("last name")) {
-      res.status(422).json({ success: false, message: err.message });
-      return;
     }
 
     throw err;

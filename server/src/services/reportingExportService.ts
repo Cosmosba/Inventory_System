@@ -58,6 +58,7 @@ import {
   getVendorPurchaseActivity,
 } from "./reportingService.js";
 import type { Decimal } from "../../generated/prisma/internal/prismaNamespace.js";
+import { formatEmployeeLabel } from "../utils/employeeLabel.js";
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -219,7 +220,7 @@ interface AssetInventoryRow {
   category: { name: string } | null;
   currentDepartment: { name: string } | null;
   currentLocation: { name: string } | null;
-  currentAssignee: { firstName: string; lastName: string; employeeNumber: string } | null;
+  currentAssignee: { firstName: string; lastName: string; employeeNumber: string | null } | null;
   purchaseDate: Date | null;
   purchaseCost: Decimal | null;
   warrantyExpiryDate: Date | null;
@@ -252,7 +253,7 @@ const assetsInventoryDef: ReportDefinition<AssetsInventoryFilter, AssetInventory
     { header: "Location",         kind: "text",  extract: (r) => r.currentLocation?.name ?? null },
     { header: "Current Assignee", kind: "text",  extract: (r) =>
       r.currentAssignee
-        ? `${r.currentAssignee.firstName} ${r.currentAssignee.lastName} (${r.currentAssignee.employeeNumber})`
+        ? formatEmployeeLabel(r.currentAssignee.firstName, r.currentAssignee.lastName, r.currentAssignee.employeeNumber)
         : null },
     { header: "Purchase Date",    kind: "typed", extract: (r) =>
       r.purchaseDate ? r.purchaseDate.toISOString().slice(0, 10) : null },
@@ -416,7 +417,7 @@ interface StockMovementRow {
   reference: string | null;
   notes: string | null;
   stockItem: { sku: string; name: string };
-  issuedToEmployee: { firstName: string; lastName: string; employeeNumber: string } | null;
+  issuedToEmployee: { firstName: string; lastName: string; employeeNumber: string | null } | null;
   issuedToDepartment: { name: string } | null;
   performedBy: { username: string } | null;
 }
@@ -442,7 +443,7 @@ const stockMovementsDef: ReportDefinition<StockMovementsFilter, StockMovementRow
     { header: "After",        kind: "typed", extract: (r) => String(r.quantityAfter) },
     { header: "Issued To (Employee)",   kind: "text", extract: (r) =>
       r.issuedToEmployee
-        ? `${r.issuedToEmployee.firstName} ${r.issuedToEmployee.lastName} (${r.issuedToEmployee.employeeNumber})`
+        ? formatEmployeeLabel(r.issuedToEmployee.firstName, r.issuedToEmployee.lastName, r.issuedToEmployee.employeeNumber)
         : null },
     { header: "Issued To (Department)", kind: "text", extract: (r) => r.issuedToDepartment?.name ?? null },
     { header: "Reference",    kind: "text",  extract: (r) => r.reference },
@@ -618,7 +619,7 @@ interface AssignmentHistoryRow {
   returnNotes: string | null;
   returnCondition: string | null;
   asset:      { assetTag: string; name: string };
-  employee:   { firstName: string; lastName: string; employeeNumber: string };
+  employee:   { firstName: string; lastName: string; employeeNumber: string | null };
   department: { name: string } | null;
   location:   { name: string } | null;
   assignedBy: { username: string } | null;

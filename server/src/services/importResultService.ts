@@ -30,6 +30,12 @@ export interface RowResult {
   /** Original Excel values. resolvedData is intentionally excluded. */
   rawData: Record<string, unknown>;
   errorMessage: string | null;
+  /**
+   * What execution did with supplied values it could not use verbatim, e.g.
+   * { assetTag: { supplied, assigned, outcome, reason, message } } (F-6).
+   * Null when there is nothing to report.
+   */
+  executionNotes: unknown;
   createdEntityId: string | null;
 }
 
@@ -78,6 +84,7 @@ export async function getBatchResult(batchId: string): Promise<BatchResult> {
           rawData: true,
           // resolvedData intentionally excluded from result responses
           errorMessage: true,
+          executionNotes: true,
           createdEntityId: true,
         },
         orderBy: { rowNumber: "asc" },
@@ -113,6 +120,7 @@ export async function getBatchResult(batchId: string): Promise<BatchResult> {
       status: r.status,
       rawData: r.rawData as Record<string, unknown>,
       errorMessage: r.errorMessage,
+      executionNotes: r.executionNotes ?? null,
       createdEntityId: r.createdEntityId,
     })),
   };

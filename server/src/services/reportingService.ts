@@ -35,6 +35,7 @@ import {
 } from "../utils/pagination.js";
 import type { PaginationResult } from "../utils/pagination.js";
 import type { Decimal } from "../../generated/prisma/internal/prismaNamespace.js";
+import { formatEmployeeLabel } from "../utils/employeeLabel.js";
 
 // ---------------------------------------------------------------------------
 // Canonical enum value lists — used to fill zero-count entries
@@ -1124,7 +1125,7 @@ export async function getAssetLifecycle(
     events.push({
       eventType: "ASSIGNED",
       eventDate: a.assignedAt.toISOString(),
-      description: `Asset assigned to ${empName} (${a.employee.employeeNumber})`,
+      description: `Asset assigned to ${formatEmployeeLabel(a.employee.firstName, a.employee.lastName, a.employee.employeeNumber)}`,
       sourceId: a.id,
       sourceType: "asset_assignment",
       actor: a.assignedBy?.username ?? null,
@@ -1141,7 +1142,7 @@ export async function getAssetLifecycle(
       events.push({
         eventType: "RETURNED",
         eventDate: a.returnedAt.toISOString(),
-        description: `Asset returned from ${empName} (${a.employee.employeeNumber})`,
+        description: `Asset returned from ${formatEmployeeLabel(a.employee.firstName, a.employee.lastName, a.employee.employeeNumber)}`,
         sourceId: a.id,
         sourceType: "asset_assignment",
         actor: a.returnedBy?.username ?? null,

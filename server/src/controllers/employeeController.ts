@@ -25,7 +25,9 @@ const idParamSchema = z.object({
 });
 
 const createSchema = z.object({
-  employeeNumber: z.string().min(1, "employeeNumber is required").max(50),
+  // Optional (NSS personnel and others may have no official number).
+  // Omitted, null or blank → stored as NULL by the service. Unique when present.
+  employeeNumber: z.string().trim().max(50, "employeeNumber must not exceed 50 characters").nullable().optional(),
   firstName: z.string().min(1, "firstName is required").max(100),
   lastName: z.string().min(1, "lastName is required").max(100),
   email: z.string().email().max(255),
@@ -36,6 +38,8 @@ const createSchema = z.object({
 });
 
 const updateSchema = z.object({
+  // Omitted → unchanged; value → set; null or blank → cleared.
+  employeeNumber: z.string().trim().max(50, "employeeNumber must not exceed 50 characters").nullable().optional(),
   firstName: z.string().min(1).max(100).optional(),
   lastName: z.string().min(1).max(100).optional(),
   email: z.string().email().max(255).optional(),
@@ -139,7 +143,7 @@ export async function updateEmployeeHandler(req: Request, res: Response): Promis
       return;
     }
     if (isPrismaUniqueError(err)) {
-      res.status(409).json({ success: false, message: "An employee with this email already exists." });
+      res.status(409).json({ success: false, message: "An employee with this employee number or email already exists." });
       return;
     }
     throw err;

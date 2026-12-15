@@ -24,7 +24,16 @@ import { createEmployeeCore }      from "./employeeService.js";
 import { createAssetCore, isAssetTagUniqueViolation } from "./assetService.js";
 import { createStockItemCore } from "./stockService.js";
 import { generateAssetTag } from "./assetTagService.js";
+import {
+  normalizeHeader,
+  parseAssetTag,
+  assetTagPreservationProblem,
+  MAX_IMPORTED_ASSET_TAG_SEQUENCE,
+  type ParsedAssetTag,
+} from "./importValidationService.js";
+import { EmployeeStatus } from "../../generated/prisma/enums.js";
 import type { ImportBatchStatus, ImportRowStatus } from "../../generated/prisma/enums.js";
+import type { ImportCategory } from "./importTemplateService.js";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -75,11 +84,107 @@ interface BatchRowRecord {
 // Data extraction helpers
 // ---------------------------------------------------------------------------
 
-/** Read a plain string value from rawData (for non-FK fields only). */
+/**
+ * Read a value by its exact key. Only for internal keys that this service
+ * itself injects (e.g. "_assetTag") — never for
+ * uploaded columns, which must go through strByHeader.
+ */
 function str(data: Record<string, unknown>, key: string): string {
   const v = data[key];
   if (v === null || v === undefined) return "";
   return String(v).trim();
+}
+
+/**
+ * Read an uploaded column by its template header, matching the uploaded
+ * column exactly as validation does (normalizeHeader: trim, strip trailing
+ * "*", case-insensitive). Validation and execution therefore always agree on
+ * which column holds a field: a column that validation accepted can never be
+ * read as blank here (F-4). Workbooks from older templates (e.g. "Employee
+ * Number *") and current ones ("Employee Number") are read identically.
+ *
+ * Validation rejects HEADER_COLLISION, so a validated batch has at most one
+ * matching column; more than one is treated as an error, never guessed.
+ */
+function strByHeader(data: Record<string, unknown>, templateHeader: string): string {
+  const target = normalizeHeader(templateHeader);
+  const keys = Object.keys(data).filter((k) => !k.startsWith("_") && normalizeHeader(k) === target);
+  if (keys.length > 1) {
+    throw new ImportExecutionError(
+      `More than one column matches "${templateHeader}". Validate the batch before executing.`,
+      "AMBIGUOUS_COLUMN"
+    );
+  }
+  return keys.length === 0 ? "" : str(data, keys[0]!);
+}
+
+/**
+ * Every uploaded (non-FK) column that execution reads, per category, keyed by
+ * entity field. Each header must normalise to a validation field definition
+ * of the same category — enforced by tests — so the two stages cannot drift.
+ * FK columns (Category / Department / Location / Manager names) are NOT read
+ * here: their UUIDs come exclusively from resolvedData.
+ */
+export const IMPORT_EXECUTION_COLUMNS = {
+  serialized_assets: {
+    name:               "Asset Name *",
+    condition:          "Condition *",
+    serialNumber:       "Manufacturer Serial Number",
+    manufacturer:       "Manufacturer",
+    model:              "Model",
+    purchaseDate:       "Purchase Date",
+    purchaseCost:       "Purchase Cost",
+    warrantyExpiryDate: "Warranty Expiry Date",
+    notes:              "Notes",
+    assetTag:           "Asset Tag", // supplied tag — see planAssetTag (F-6)
+  },
+  departments: {
+    name:                  "Department Name *",
+    code:                  "Department Code *",
+    managerEmployeeNumber: "Manager Employee Number", // presence check only
+  },
+  locations: {
+    name:     "Location Name *",
+    building: "Building",
+    room:     "Room",
+  },
+  asset_categories: {
+    name:         "Category Name *",
+    isSerialized: "Is Serialized *",
+    tagPrefix:    "Tag Prefix",
+    description:  "Description",
+  },
+  vendors: {
+    name:        "Vendor Name *",
+    contactName: "Contact Name",
+    email:       "Email",
+    phone:       "Phone",
+    address:     "Address",
+  },
+  employees: {
+    employeeNumber: "Employee Number",
+    firstName:      "First Name *",
+    lastName:       "Last Name *",
+    email:          "Email *",
+    phone:          "Phone",
+    jobTitle:       "Job Title",
+    status:         "Status", // blank → ACTIVE (F-7)
+  },
+  stock_items: {
+    name:            "Item Name *",
+    sku:             "SKU *",
+    unit:            "Unit",
+    minimumQuantity: "Minimum Quantity",
+    openingQuantity: "Opening Quantity",
+    notes:           "Notes",
+  },
+} as const satisfies Record<ImportCategory, Record<string, string>>;
+
+/** Returns a reader for one category's uploaded columns, keyed by field. */
+function columnReader<C extends ImportCategory>(category: C, rawData: Record<string, unknown>) {
+  const cols = IMPORT_EXECUTION_COLUMNS[category] as Record<string, string>;
+  return (field: keyof (typeof IMPORT_EXECUTION_COLUMNS)[C] & string): string =>
+    strByHeader(rawData, cols[field]!);
 }
 
 /**
@@ -104,6 +209,159 @@ function fk(
   if (v === null || v === undefined) return null;
   const s = String(v).trim();
   return s !== "" ? s : null;
+}
+
+// ---------------------------------------------------------------------------
+// Supplied asset tags (F-6)
+// ---------------------------------------------------------------------------
+
+export type AssetTagReplacementReason =
+  | "INVALID_FORMAT"              // not a {PREFIX}-{YEAR}-{SEQ} tag at all
+  | "SEQUENCE_TOO_LARGE"          // sequence above 999,999 (owner decision 2026-12-15)
+  | "FUTURE_YEAR"                 // year after the current year (owner decision 2026-12-15)
+  | "PREFIX_MISMATCH"             // prefix is not the category's tag prefix
+  | "CONFLICT_EXISTING_ASSET"     // already used by an asset (incl. one created after validation)
+  | "DUPLICATE_IN_IMPORT"         // same tag on more than one row of this import
+  | "NOT_CONFIRMED_BY_VALIDATION"; // batch validated before tag preservation existed, or decision mismatch
+
+/** Stored in import_rows.executionNotes.assetTag for every row that supplied a tag. */
+export interface AssetTagExecutionNote {
+  /** The value exactly as uploaded (trimmed). rawData also keeps it verbatim. */
+  supplied: string;
+  /** The tag the created asset actually received. */
+  assigned: string;
+  /** Standard form of the supplied tag (e.g. "LAP-2026-1" → "LAP-2026-0001"); null if it is not a tag. */
+  normalised: string | null;
+  outcome: "PRESERVED" | "REPLACED";
+  reason: AssetTagReplacementReason | null;
+  message: string;
+}
+
+export interface ImportRowExecutionNotes {
+  assetTag?: AssetTagExecutionNote;
+}
+
+export interface AssetTagPlan {
+  /** Uploaded value (trimmed), or null when the column is absent or blank. */
+  supplied: string | null;
+  /** Set when the supplied tag should be preserved (subject to in-transaction re-checks). */
+  preserve: ParsedAssetTag | null;
+  /** Set when a supplied tag will be replaced by a generated one. */
+  replacementReason: AssetTagReplacementReason | null;
+}
+
+/**
+ * Decide, before the row transaction, whether a supplied tag is a candidate
+ * for preservation. Pure except for one read-only existence lookup that is
+ * used only to word the replacement reason.
+ *
+ * A tag is preserved only when validation confirmed it
+ * (resolvedData.preservedAssetTag equals the normalised supplied tag) AND it
+ * still passes the format and prefix checks here. Uniqueness and the counter
+ * are then re-checked under lock inside the transaction (see
+ * reservePreservedTagTx), so no decision taken here can produce a duplicate.
+ */
+export async function planAssetTag(
+  rawData: Record<string, unknown>,
+  resolvedData: Record<string, unknown> | null,
+  categoryPrefix: string | null
+): Promise<AssetTagPlan> {
+  const supplied = columnReader("serialized_assets", rawData)("assetTag");
+  if (supplied === "") return { supplied: null, preserve: null, replacementReason: null };
+
+  const replace = (reason: AssetTagReplacementReason): AssetTagPlan =>
+    ({ supplied, preserve: null, replacementReason: reason });
+
+  const parsed = parseAssetTag(supplied); // canonical form — all checks below use it
+  if (!parsed) return replace("INVALID_FORMAT");
+  // Re-checked here (current year computed now), not only trusted from validation.
+  const problem = assetTagPreservationProblem(parsed);
+  if (problem) return replace(problem);
+  if (!categoryPrefix || parsed.prefix !== categoryPrefix.toUpperCase()) return replace("PREFIX_MISMATCH");
+
+  const hasDecision = resolvedData !== null && Object.prototype.hasOwnProperty.call(resolvedData, "preservedAssetTag");
+  const decision = hasDecision ? resolvedData!["preservedAssetTag"] : undefined;
+
+  if (decision === parsed.raw) return { supplied, preserve: parsed, replacementReason: null };
+  if (!hasDecision || (decision !== null && decision !== undefined)) return replace("NOT_CONFIRMED_BY_VALIDATION");
+
+  // Validation decided to replace a well-formed, correctly prefixed tag: the
+  // only remaining causes are an existing asset or a duplicate in the workbook.
+  const existing = await prisma.asset.findUnique({ where: { assetTag: parsed.raw }, select: { id: true } });
+  return replace(existing ? "CONFLICT_EXISTING_ASSET" : "DUPLICATE_IN_IMPORT");
+}
+
+function assetTagNote(plan: AssetTagPlan, assigned: string, categoryPrefix: string | null): AssetTagExecutionNote | null {
+  if (plan.supplied === null) return null;
+  const s = plan.supplied;
+  const parsed = parseAssetTag(s);
+  const normalised = parsed?.raw ?? null;
+  const asNormalised = parsed?.normalised ? ` (standard format "${parsed.raw}")` : "";
+  if (plan.replacementReason === null) {
+    return { supplied: s, assigned, normalised, outcome: "PRESERVED", reason: null,
+      message: parsed?.normalised
+        ? `Supplied asset tag "${s}" was normalised to the standard format and preserved as "${assigned}".`
+        : `Supplied asset tag "${s}" was preserved as "${assigned}".` };
+  }
+  const why: Record<AssetTagReplacementReason, string> = {
+    INVALID_FORMAT:
+      "is not in the accepted format ({PREFIX}-{YEAR}-{SEQ}, e.g. LAP-2026-0001)",
+    SEQUENCE_TOO_LARGE:
+      `has a sequence number above the maximum of ${MAX_IMPORTED_ASSET_TAG_SEQUENCE.toLocaleString("en-US")} for imported tags`,
+    FUTURE_YEAR:
+      `is dated ${parsed?.year ?? "?"}, which is after the current year (${new Date().getFullYear()})`,
+    PREFIX_MISMATCH:
+      `does not use the category's tag prefix${categoryPrefix ? ` "${categoryPrefix}"` : ""}`,
+    CONFLICT_EXISTING_ASSET:
+      "is already used by another asset",
+    DUPLICATE_IN_IMPORT:
+      "appears on more than one row of this import, so none of those rows kept it",
+    NOT_CONFIRMED_BY_VALIDATION:
+      "was not confirmed for preservation by validation (re-validate the batch before executing to preserve supplied tags)",
+  };
+  return { supplied: s, assigned, normalised, outcome: "REPLACED", reason: plan.replacementReason,
+    message: `Supplied asset tag "${s}"${asNormalised} ${why[plan.replacementReason]}. It was replaced with "${assigned}".` };
+}
+
+/**
+ * Inside the row transaction: lock the (category, year) sequence counter,
+ * advance it to the preserved sequence if that is higher (GREATEST — never
+ * backwards), then confirm the tag is still unused.
+ *
+ * Concurrency: every preserving transaction for the same category/year takes
+ * the same counter-row lock (INSERT … ON CONFLICT DO UPDATE locks the row) and
+ * holds it until commit, so the existence check that follows sees any
+ * competing import's committed asset. A tag taken by any other path is still
+ * stopped by the assets.assetTag unique index (P2002), which the caller maps
+ * to the same fallback. Rolling back undoes the counter change.
+ */
+async function reservePreservedTagTx(
+  tx: PrismaTx,
+  categoryId: string,
+  tag: ParsedAssetTag
+): Promise<void> {
+  await tx.$executeRaw`
+    INSERT INTO "asset_tag_sequences"
+      ("id", "assetCategoryId", "year", "lastSequence", "createdAt", "updatedAt")
+    VALUES
+      (gen_random_uuid(), ${categoryId}::uuid, ${tag.year}::smallint, ${tag.seq}, NOW(), NOW())
+    ON CONFLICT ("assetCategoryId", "year")
+    DO UPDATE SET
+      "lastSequence" = GREATEST("asset_tag_sequences"."lastSequence", EXCLUDED."lastSequence"),
+      "updatedAt"    = CASE
+                         WHEN EXCLUDED."lastSequence" > "asset_tag_sequences"."lastSequence" THEN NOW()
+                         ELSE "asset_tag_sequences"."updatedAt"
+                       END
+  `;
+  const taken = await tx.$queryRaw<Array<{ one: number }>>`
+    SELECT 1 AS one FROM "assets" WHERE "assetTag" = ${tag.raw} LIMIT 1
+  `;
+  if (taken.length > 0) {
+    throw new ImportExecutionError(
+      `Asset tag "${tag.raw}" is already used by another asset.`,
+      "PRESERVED_TAG_TAKEN"
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -470,7 +728,9 @@ async function createEntityInTx(
   rawData: Record<string, unknown>,
   resolvedData: Record<string, unknown> | null,
   initiatorUserId: string | null,
-  tx: PrismaTx
+  tx: PrismaTx,
+  /** serialized_assets only: the supplied tag to preserve (F-6), else null. */
+  preserveTag: ParsedAssetTag | null = null
 ): Promise<string> {
   switch (entityType) {
     case "serialized_assets": {
@@ -482,7 +742,8 @@ async function createEntityInTx(
           "MISSING_ASSET_TAG"
         );
       }
-      const condStr = str(rawData, "Condition *") || str(rawData, "Condition");
+      const col = columnReader("serialized_assets", rawData);
+      const condStr = col("condition");
       // Correction B: Read FK UUIDs exclusively from resolvedData.
       // rawData contains human-readable Excel values and must never be used as a UUID source.
       const categoryId    = fk(resolvedData, "categoryId");
@@ -499,8 +760,8 @@ async function createEntityInTx(
           "MISSING_RESOLVED_CATEGORY"
         );
       }
-      const catRows = await tx.$queryRaw<Array<{ isSerialized: boolean }>>`
-        SELECT "isSerialized" FROM "asset_categories" WHERE id = ${categoryId}::uuid
+      const catRows = await tx.$queryRaw<Array<{ isSerialized: boolean; tagPrefix: string | null }>>`
+        SELECT "isSerialized", "tagPrefix" FROM "asset_categories" WHERE id = ${categoryId}::uuid
       `;
       if (catRows.length === 0) {
         throw new ImportExecutionError(
@@ -515,22 +776,34 @@ async function createEntityInTx(
         );
       }
 
+      if (preserveTag) {
+        // Re-check against the category as it is now, then reserve under lock.
+        if (assetTag !== preserveTag.raw ||
+            (catRows[0]!.tagPrefix ?? "").toUpperCase() !== preserveTag.prefix) {
+          throw new ImportExecutionError(
+            `Asset tag "${preserveTag.raw}" no longer matches the category's tag prefix.`,
+            "PRESERVED_TAG_PREFIX_CHANGED"
+          );
+        }
+        await reservePreservedTagTx(tx, categoryId, preserveTag);
+      }
+
       const result = await createAssetCore(
         {
           assetTag,
-          name:               str(rawData, "Asset Name *") || str(rawData, "Asset Name"),
+          name:               col("name"),
           categoryId,
-          serialNumber:       str(rawData, "Manufacturer Serial Number") || null,
-          manufacturer:       str(rawData, "Manufacturer") || null,
-          model:              str(rawData, "Model") || null,
-          purchaseDate:       str(rawData, "Purchase Date") || null,
-          purchaseCost:       str(rawData, "Purchase Cost") ? Number(str(rawData, "Purchase Cost")) : null,
-          warrantyExpiryDate: str(rawData, "Warranty Expiry Date") || null,
+          serialNumber:       col("serialNumber") || null,
+          manufacturer:       col("manufacturer") || null,
+          model:              col("model") || null,
+          purchaseDate:       col("purchaseDate") || null,
+          purchaseCost:       col("purchaseCost") ? Number(col("purchaseCost")) : null,
+          warrantyExpiryDate: col("warrantyExpiryDate") || null,
           condition:          (condStr.toUpperCase() as import("../../generated/prisma/enums.js").AssetCondition) || "NEW",
           currentLocationId:  locationId,
           currentDepartmentId: departmentId,
           currentAssigneeId:  assigneeId,
-          notes:              str(rawData, "Notes") || null,
+          notes:              col("notes") || null,
         },
         initiatorUserId,
         tx
@@ -542,7 +815,8 @@ async function createEntityInTx(
       // resolvedData has no managerEmployeeId, the manager was not resolved.
       // This means validation either was not run or produced an ERROR for this row.
       // Reject the row rather than silently creating a department without a manager.
-      const suppliedManagerNum = str(rawData, "Manager Employee Number");
+      const col = columnReader("departments", rawData);
+      const suppliedManagerNum = col("managerEmployeeNumber");
       if (suppliedManagerNum !== "" && !fk(resolvedData, "managerEmployeeId")) {
         throw new ImportExecutionError(
           `Manager Employee Number "${suppliedManagerNum}" was supplied but could not be resolved to an employee. Validate the batch before executing.`,
@@ -553,8 +827,8 @@ async function createEntityInTx(
       const managerEmployeeId = fk(resolvedData, "managerEmployeeId") ?? undefined;
       const result = await createDepartmentCore(
         {
-          name:              str(rawData, "Department Name *") || str(rawData, "Department Name"),
-          code:              str(rawData, "Department Code *") || str(rawData, "Department Code"),
+          name:              col("name"),
+          code:              col("code"),
           managerEmployeeId,
         },
         initiatorUserId,
@@ -565,11 +839,12 @@ async function createEntityInTx(
     case "locations": {
       // Correction B: Read resolved department UUID exclusively from resolvedData.
       const departmentId = fk(resolvedData, "departmentId") ?? undefined;
+      const col = columnReader("locations", rawData);
       const result = await createLocationCore(
         {
-          name:         str(rawData, "Location Name *") || str(rawData, "Location Name"),
-          building:     str(rawData, "Building")     || undefined,
-          room:         str(rawData, "Room")         || undefined,
+          name:         col("name"),
+          building:     col("building") || undefined,
+          room:         col("room")     || undefined,
           departmentId,
         },
         initiatorUserId,
@@ -578,13 +853,14 @@ async function createEntityInTx(
       return result.id;
     }
     case "asset_categories": {
-      const isSerStr = str(rawData, "Is Serialized *").toLowerCase();
+      const col = columnReader("asset_categories", rawData);
+      const isSerStr = col("isSerialized").toLowerCase();
       const result = await createAssetCategoryCore(
         {
-          name:         str(rawData, "Category Name *") || str(rawData, "Category Name"),
-          tagPrefix:    str(rawData, "Tag Prefix")      || undefined,
+          name:         col("name"),
+          tagPrefix:    col("tagPrefix")   || undefined,
           isSerialized: isSerStr === "true",
-          description:  str(rawData, "Description")     || undefined,
+          description:  col("description") || undefined,
         },
         initiatorUserId,
         tx
@@ -592,13 +868,14 @@ async function createEntityInTx(
       return result.id;
     }
     case "vendors": {
+      const col = columnReader("vendors", rawData);
       const result = await createVendorCore(
         {
-          name:        str(rawData, "Vendor Name *") || str(rawData, "Vendor Name"),
-          contactName: str(rawData, "Contact Name")  || undefined,
-          email:       str(rawData, "Email")         || undefined,
-          phone:       str(rawData, "Phone")         || undefined,
-          address:     str(rawData, "Address")       || undefined,
+          name:        col("name"),
+          contactName: col("contactName") || undefined,
+          email:       col("email")       || undefined,
+          phone:       col("phone")       || undefined,
+          address:     col("address")     || undefined,
         },
         initiatorUserId,
         tx
@@ -609,16 +886,29 @@ async function createEntityInTx(
       // Correction B: Read resolved FK UUIDs exclusively from resolvedData.
       const departmentId = fk(resolvedData, "departmentId") ?? undefined;
       const locationId   = fk(resolvedData, "locationId")   ?? undefined;
+      const col = columnReader("employees", rawData);
+      // F-7: honour a supplied status; blank or absent → ACTIVE. Validation
+      // rejects anything else, so an unknown value here means validation was
+      // bypassed — refuse rather than guess.
+      const statusStr = col("status").toUpperCase();
+      if (statusStr !== "" && !(Object.values(EmployeeStatus) as string[]).includes(statusStr)) {
+        throw new ImportExecutionError(
+          `Status "${col("status")}" is not a supported employee status (${Object.values(EmployeeStatus).join(", ")}).`,
+          "INVALID_EMPLOYEE_STATUS"
+        );
+      }
       const result = await createEmployeeCore(
         {
-          employeeNumber: str(rawData, "Employee Number *"),
-          firstName:      str(rawData, "First Name *"),
-          lastName:       str(rawData, "Last Name *"),
-          email:          str(rawData, "Email *"),
-          phone:          str(rawData, "Phone")     || undefined,
-          jobTitle:       str(rawData, "Job Title") || undefined,
+          // Optional: a blank cell creates the employee with no number (NULL).
+          employeeNumber: col("employeeNumber") || null,
+          firstName:      col("firstName"),
+          lastName:       col("lastName"),
+          email:          col("email"),
+          phone:          col("phone")    || undefined,
+          jobTitle:       col("jobTitle") || undefined,
           departmentId,
           locationId,
+          status:         statusStr === "" ? "ACTIVE" : (statusStr as EmployeeStatus),
         },
         initiatorUserId,
         tx
@@ -626,7 +916,8 @@ async function createEntityInTx(
       return result.id;
     }
     case "stock_items": {
-      const openingQtyStr = str(rawData, "Opening Quantity");
+      const col = columnReader("stock_items", rawData);
+      const openingQtyStr = col("openingQuantity");
       // H2: Reject fractional, negative, and non-numeric opening quantities.
       // Never silently floor/truncate — that would corrupt data if validation
       // is bypassed or resolvedData is manipulated.
@@ -657,15 +948,15 @@ async function createEntityInTx(
       const categoryId = fk(resolvedData, "categoryId");
       const result = await createStockItemCore(
         {
-          name:             str(rawData, "Item Name *") || str(rawData, "Item Name"),
-          sku:              str(rawData, "SKU *")       || str(rawData, "SKU"),
+          name:             col("name"),
+          sku:              col("sku"),
           categoryId,
-          unit:             str(rawData, "Unit")             || null,
-          minimumQuantity:  str(rawData, "Minimum Quantity") !== ""
-                              ? Number(str(rawData, "Minimum Quantity"))
+          unit:             col("unit") || null,
+          minimumQuantity:  col("minimumQuantity") !== ""
+                              ? Number(col("minimumQuantity"))
                               : null,
           openingQuantity:  openingQty > 0 ? openingQty : null,
-          notes:            str(rawData, "Notes")            || null,
+          notes:            col("notes") || null,
         },
         initiatorUserId,
         tx
@@ -709,28 +1000,47 @@ async function executeRow(
   let assetTagPrefix: string | null = null;
   let assetTagYear: number | null = null;
 
+  // F-6: what to do with a supplied Asset Tag (preserve or replace, and why).
+  let tagPlan: AssetTagPlan = { supplied: null, preserve: null, replacementReason: null };
+
   if (entityType === "serialized_assets") {
     // Correction B: Read categoryId exclusively from resolvedData for tag generation.
     assetCategoryId = fk(resolvedData, "categoryId");
     assetTagYear = new Date().getFullYear();
 
-    // Check if a valid preserved tag was supplied in rawData
-    const suppliedTag = str(rawData, "_preservedAssetTag");
-    if (suppliedTag) {
-      preGeneratedTag = suppliedTag;
-    } else if (assetCategoryId) {
-      // Look up the category prefix
-      const catRows = await prisma.$queryRaw<Array<{ tagPrefix: string | null }>>`
-        SELECT "tagPrefix" FROM "asset_categories" WHERE id = ${assetCategoryId}::uuid
-      `;
-      assetTagPrefix = catRows[0]?.tagPrefix ?? null;
-      if (assetTagPrefix) {
+    try {
+      if (assetCategoryId) {
+        const catRows = await prisma.$queryRaw<Array<{ tagPrefix: string | null }>>`
+          SELECT "tagPrefix" FROM "asset_categories" WHERE id = ${assetCategoryId}::uuid
+        `;
+        assetTagPrefix = catRows[0]?.tagPrefix ?? null;
+      }
+      tagPlan = await planAssetTag(rawData, resolvedData, assetTagPrefix);
+      if (tagPlan.preserve) {
+        preGeneratedTag = tagPlan.preserve.raw;
+      } else if (assetCategoryId && assetTagPrefix) {
         preGeneratedTag = await generateAssetTag(assetCategoryId, assetTagPrefix, assetTagYear);
       }
+    } catch {
+      // Planning/generation failure (e.g. ambiguous column, sequence exhausted):
+      // stop the batch rather than create an asset with an unexplained tag.
+      return "abort";
     }
     // If no categoryId or no prefix: createEntityInTx will fail with INFRASTRUCTURE
     // (category validation should have caught this at upload time)
   }
+
+  /** Switch a preserve plan to a generated replacement after a conflict. */
+  const fallBackToReplacement = async (reason: AssetTagReplacementReason): Promise<boolean> => {
+    tagPlan = { supplied: tagPlan.supplied, preserve: null, replacementReason: reason };
+    if (!assetCategoryId || !assetTagPrefix || !assetTagYear) return false;
+    try {
+      preGeneratedTag = await generateAssetTag(assetCategoryId, assetTagPrefix, assetTagYear);
+      return true;
+    } catch {
+      return false;
+    }
+  };
 
   while (attempt < ROW_RETRY_LIMIT) {
     attempt++;
@@ -770,7 +1080,8 @@ async function executeRow(
           effectiveRawData,
           resolvedData,
           initiatorUserId,
-          tx
+          tx,
+          tagPlan.preserve
         );
 
         // Mark row SUCCESS + increment counter (atomic with entity creation)
@@ -782,6 +1093,16 @@ async function executeRow(
           },
           tx
         );
+
+        // F-6: record what happened to a supplied tag (same transaction).
+        const note = preGeneratedTag ? assetTagNote(tagPlan, preGeneratedTag, assetTagPrefix) : null;
+        if (note) {
+          const notes: ImportRowExecutionNotes = { assetTag: note };
+          await tx.importRow.update({
+            where: { id: row.id },
+            data:  { executionNotes: notes as unknown as object },
+          });
+        }
       });
 
       return "success";
@@ -804,10 +1125,30 @@ async function executeRow(
         return "domain_failure";
       }
 
+      // F-6: the tag we tried to preserve turned out to be taken (a competing
+      // import or another asset got it after validation) or its category
+      // prefix changed. Replace it, report why, and retry. This switch happens
+      // at most once per row and does not consume a retry attempt.
+      if (entityType === "serialized_assets" && tagPlan.preserve && (
+            isAssetTagUniqueViolation(err) ||
+            (err instanceof ImportExecutionError &&
+             (err.code === "PRESERVED_TAG_TAKEN" || err.code === "PRESERVED_TAG_PREFIX_CHANGED")))) {
+        const reason: AssetTagReplacementReason =
+          err instanceof ImportExecutionError && err.code === "PRESERVED_TAG_PREFIX_CHANGED"
+            ? "PREFIX_MISMATCH" : "CONFLICT_EXISTING_ASSET";
+        if (!(await fallBackToReplacement(reason))) return "abort";
+        attempt--;
+        continue;
+      }
+
       // Asset tag collision — regenerate tag and retry
       if (entityType === "serialized_assets" && isAssetTagUniqueViolation(err)) {
         if (attempt < ROW_RETRY_LIMIT && assetCategoryId && assetTagPrefix && assetTagYear) {
-          preGeneratedTag = await generateAssetTag(assetCategoryId, assetTagPrefix, assetTagYear);
+          try {
+            preGeneratedTag = await generateAssetTag(assetCategoryId, assetTagPrefix, assetTagYear);
+          } catch {
+            return "abort";
+          }
           continue;
         }
         // Exhausted retries on tag collision — abort

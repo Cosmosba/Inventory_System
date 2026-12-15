@@ -298,11 +298,11 @@ describe("createUserSchema validation", async () => {
 });
 
 // ---------------------------------------------------------------------------
-// 6. defaultPassword not in logs — contract test
+// 6. temporaryPassword not in logs — contract test
 // ---------------------------------------------------------------------------
 
-describe("defaultPassword security contract", () => {
-  it("defaultPassword is not included in the user object of the response", () => {
+describe("temporaryPassword security contract", () => {
+  it("temporaryPassword is not included in the user object of the response", () => {
     const userObject = {
       id: "uuid",
       username: "cobaidoo",
@@ -312,10 +312,10 @@ describe("defaultPassword security contract", () => {
       mustChangePassword: true,
       createdAt: new Date(),
     };
-    assert.ok(!("defaultPassword" in userObject));
+    assert.ok(!("temporaryPassword" in userObject));
   });
 
-  it("defaultPassword is returned at the top level of data, separate from user", () => {
+  it("temporaryPassword is returned at the top level of data, separate from user", () => {
     const responseData = {
       user: {
         id: "uuid",
@@ -326,17 +326,17 @@ describe("defaultPassword security contract", () => {
         mustChangePassword: true,
         createdAt: new Date(),
       },
-      defaultPassword: "cobaidoo",
+      temporaryPassword: "cobaidoo",
     };
-    assert.ok("defaultPassword" in responseData);
-    assert.ok(!("defaultPassword" in responseData.user));
+    assert.ok("temporaryPassword" in responseData);
+    assert.ok(!("temporaryPassword" in responseData.user));
   });
 });
 
 /*
  * INTEGRATION TESTS (not executed here — require a live database):
  *
- * - POST /api/users with valid payload and ADMIN session → 201, returns defaultPassword.
+ * - POST /api/users with valid payload and ADMIN session → 201, returns temporaryPassword.
  * - POST /api/users with IT_STAFF session → 403 Forbidden.
  * - POST /api/users with no session → 401 Unauthorized.
  * - POST /api/users with a non-existent employeeId → 404.
@@ -344,8 +344,8 @@ describe("defaultPassword security contract", () => {
  * - POST /api/users with a duplicate username → 409.
  * - POST /api/users with a duplicate email → 409.
  * - Created user has mustChangePassword = true in the database.
- * - Created user's passwordHash is argon2id and verifies against the defaultPassword.
- * - defaultPassword does not appear in GET /api/auth/me or any profile endpoint.
- * - defaultPassword is not written to any log file.
+ * - Created user's passwordHash is argon2id and verifies against the temporaryPassword.
+ * - temporaryPassword does not appear in GET /api/auth/me or any profile endpoint.
+ * - temporaryPassword is not written to any log file.
  * - Running the seed script twice does not create duplicate roles or permissions.
  */

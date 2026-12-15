@@ -5,6 +5,7 @@ import { hashPassword, verifyPassword } from "../services/passwordService.js";
 import { createSession, revokeSessionByToken, revokeOtherSessions } from "../services/sessionService.js";
 import { env } from "../utils/env.js";
 import { buildSessionCookieOptions, clearSessionCookieOptions } from "../utils/cookieOptions.js";
+import { getUserAccess } from "../services/accessService.js";
 
 const loginSchema = z.object({
   identifier: z.string().min(1, "identifier is required"),
@@ -109,10 +110,14 @@ export async function logout(req: Request, res: Response): Promise<void> {
 }
 
 export async function me(req: Request, res: Response): Promise<void> {
-  // req.user is guaranteed by requireAuth middleware
+  // req.user is guaranteed by requireAuth middleware.
+  // roles/permissions let the frontend decide which screens and actions to
+  // show. They are informational: every route still enforces its own
+  // permission server-side.
+  const { roles, permissions } = await getUserAccess(req.user!.id);
   res.status(200).json({
     success: true,
-    data: { user: req.user },
+    data: { user: req.user, roles, permissions },
   });
 }
 

@@ -56,9 +56,21 @@ export interface TemplateSpec {
 // XML helpers
 // ---------------------------------------------------------------------------
 
+/**
+ * Characters that may not appear in an XML 1.0 document at all, escaped or
+ * not: C0 controls other than TAB/LF/CR, U+FFFE and U+FFFF. Writing one makes
+ * the part ill-formed and Excel discards the whole worksheet.
+ */
+const XML_INVALID_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF]/g;
+
+/** Lone UTF-16 surrogates cannot be encoded as UTF-8; replace with U+FFFD. */
+const LONE_SURROGATES = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
 /** Escape a string for safe inclusion in XML attribute or element content. */
 function xmlEsc(value: string): string {
   return value
+    .replace(LONE_SURROGATES, "\uFFFD")
+    .replace(XML_INVALID_CHARS, "")       // attributes have no escape form for these
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
@@ -66,9 +78,23 @@ function xmlEsc(value: string): string {
     .replace(/'/g, "&apos;");
 }
 
+/**
+ * Escape cell text (ST_Xstring). Characters XML 1.0 forbids are written with
+ * the OOXML escape _xHHHH_, which Excel decodes back to the original
+ * character, so no data is lost. A literal "_xHHHH_" already in the text has
+ * its underscore escaped as _x005F_ so Excel does not decode it.
+ */
+function xmlCellText(value: string): string {
+  const encoded = value
+    .replace(LONE_SURROGATES, "\uFFFD")
+    .replace(/_(x[0-9A-Fa-f]{4}_)/g, "_x005F_$1")
+    .replace(XML_INVALID_CHARS, (ch) => `_x${ch.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}_`);
+  return xmlEsc(encoded);
+}
+
 /** Build an inline-string cell: <c r="A1" t="inlineStr"><is><t>…</t></is></c> */
 function strCell(ref: string, value: string): string {
-  return `<c r="${xmlEsc(ref)}" t="inlineStr"><is><t>${xmlEsc(value)}</t></is></c>`;
+  return `<c r="${xmlEsc(ref)}" t="inlineStr"><is><t>${xmlCellText(value)}</t></is></c>`;
 }
 
 /** Build a numeric cell: <c r="A1"><v>…</v></c> */
@@ -95,6 +121,27 @@ function cellRef(rowIndex: number, colIndex: number): string {
 // ---------------------------------------------------------------------------
 // Sheet XML
 // ---------------------------------------------------------------------------
+
+/**
+ * Child elements of <worksheet>, in the order required by ECMA-376 Part 1
+ * §18.3.1.99 (CT_Worksheet is an xsd:sequence). Excel rejects a worksheet
+ * whose children are out of this order ("Replaced Part: /xl/worksheets/
+ * sheet1.xml part with XML error") and drops its contents. Sheet XML is
+ * always serialised through this list, so a part can never be emitted out of
+ * place again.
+ */
+export const WORKSHEET_CHILD_ORDER = [
+  "sheetPr", "dimension", "sheetViews", "sheetFormatPr", "cols", "sheetData",
+  "sheetCalcPr", "sheetProtection", "protectedRanges", "scenarios", "autoFilter",
+  "sortState", "dataConsolidate", "customSheetViews", "mergeCells", "phoneticPr",
+  "conditionalFormatting", "dataValidations", "hyperlinks", "printOptions",
+  "pageMargins", "pageSetup", "headerFooter", "rowBreaks", "colBreaks",
+  "customProperties", "cellWatches", "ignoredErrors", "smartTags", "drawing",
+  "legacyDrawing", "legacyDrawingHF", "drawingHF", "picture", "oleObjects",
+  "controls", "webPublishItems", "tableParts", "extLst",
+] as const;
+
+type WorksheetChild = (typeof WORKSHEET_CHILD_ORDER)[number];
 
 function buildSheetXml(spec: TemplateSpec): string {
   const rows: string[] = [];
@@ -130,21 +177,24 @@ function buildSheetXml(spec: TemplateSpec): string {
     });
   }
 
-  const dimension = totalRows > 0
+  const dimension = spec.columns.length > 0
     ? `A1:${colLetter(spec.columns.length - 1)}${totalRows}`
     : "A1";
+
+  const parts: Partial<Record<WorksheetChild, string>> = {
+    dimension:     `<dimension ref="${xmlEsc(dimension)}"/>`,
+    sheetViews:    `<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`,
+    sheetFormatPr: `<sheetFormatPr defaultRowHeight="15"/>`,
+    // CT_Cols requires at least one <col>; omit the element when there are none.
+    ...(colDefs !== "" ? { cols: `<cols>${colDefs}</cols>` } : {}),
+    sheetData:     `<sheetData>${rows.join("")}</sheetData>`,
+  };
 
   return [
     `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>`,
     `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"`,
     ` xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">`,
-    `<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`,
-    `<sheetFormatPr defaultRowHeight="15"/>`,
-    `<cols>${colDefs}</cols>`,
-    `<sheetData>`,
-    rows.join(""),
-    `</sheetData>`,
-    `<dimension ref="${xmlEsc(dimension)}"/>`,
+    ...WORKSHEET_CHILD_ORDER.map((name) => parts[name] ?? ""),
     `</worksheet>`,
   ].join("");
 }

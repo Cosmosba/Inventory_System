@@ -100,18 +100,6 @@ export async function revokeOtherSessions(
 }
 
 /**
- * Revoke ALL active sessions for a user, with no exceptions.
- * Used after an administrator password reset so the target user must
- * re-authenticate with the new credentials.
- */
-export async function revokeAllSessions(userId: string): Promise<void> {
-  await prisma.userSession.updateMany({
-    where: { userId, revokedAt: null },
-    data: { revokedAt: new Date() },
-  });
-}
-
-/**
  * Revoke ALL active sessions for a user inside an existing transaction.
  * Accepts a transaction-scoped Prisma client so the revocation participates
  * in the caller's transaction and rolls back with it on failure.

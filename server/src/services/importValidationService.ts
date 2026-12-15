@@ -41,6 +41,12 @@
  *   workbook duplicate : replacement required → ASSET_TAG_WITHIN_WORKBOOK_CONFLICT warning.
  *   invalid format     : replacement required → INVALID_ASSET_TAG_FORMAT warning.
  *   wrong prefix       : replacement required → ASSET_TAG_PREFIX_MISMATCH warning.
+ *   Short/over-padded sequences are normalised to the standard form first
+ *   (ASSET_TAG_NORMALISED, informational); all uniqueness checks use it.
+ *   seq > 999,999      : replacement → ASSET_TAG_SEQUENCE_TOO_LARGE warning.
+ *   year > current     : replacement → ASSET_TAG_FUTURE_YEAR warning.
+ *   The decision is persisted as resolvedData.preservedAssetTag and honoured
+ *   (and re-verified under lock) by execution — F-6.
  *
  * None of the asset-tag warnings block the row.  WITHIN_BATCH_DUPLICATE on
  * Manufacturer Serial Number is an ERROR.  Warnings may coexist freely.
@@ -48,6 +54,7 @@
 
 import prisma from "../config/database.js";
 import { validateTagPrefix } from "./assetCategoryService.js";
+import { EmployeeStatus } from "../../generated/prisma/enums.js";
 import type { ImportCategory } from "./importTemplateService.js";
 import type { RowDetail } from "./importBatchService.js";
 
@@ -140,7 +147,8 @@ export function normalizeHeader(h: string): string {
 // ---------------------------------------------------------------------------
 
 const ASSET_CONDITIONS = ["NEW", "GOOD", "FAIR", "POOR", "DAMAGED"] as const;
-const EMPLOYEE_STATUSES = ["ACTIVE", "INACTIVE", "TRANSFERRED", "TERMINATED"] as const;
+/** Taken from the Prisma enum so validation can never drift from the database (F-7). */
+const EMPLOYEE_STATUSES: readonly EmployeeStatus[] = Object.values(EmployeeStatus);
 
 function makeDefs(defs: Omit<FieldDef, "normalizedHeader">[]): FieldDef[] {
   return defs.map((d) => ({ ...d, normalizedHeader: normalizeHeader(d.templateHeader) }));
@@ -174,7 +182,9 @@ const FIELD_DEFS: Record<ImportCategory, FieldDef[]> = {
   ]),
 
   employees: makeDefs([
-    { templateHeader: "Employee Number *", field: "employeeNumber", required: true,  type: "string",  maxLength: 50 },
+    // Optional: blank cells create the employee with no number (NULL). Old
+    // templates headed "Employee Number *" still match (trailing * is ignored).
+    { templateHeader: "Employee Number",   field: "employeeNumber", required: false, type: "string",  maxLength: 50 },
     { templateHeader: "First Name *",      field: "firstName",      required: true,  type: "string",  maxLength: 100 },
     { templateHeader: "Last Name *",       field: "lastName",       required: true,  type: "string",  maxLength: 100 },
     { templateHeader: "Email *",           field: "email",          required: true,  type: "email",   maxLength: 255, normalize: "lowercase" },
@@ -213,6 +223,22 @@ const FIELD_DEFS: Record<ImportCategory, FieldDef[]> = {
     { templateHeader: "Address",        field: "address",     required: false, type: "string", maxLength: 1000 },
   ]),
 };
+
+/**
+ * Read-only view of a category's field definitions. Lets tests verify that
+ * import execution reads exactly the columns validation accepts (F-4).
+ */
+export function getImportFieldDefs(
+  category: ImportCategory
+): ReadonlyArray<{ templateHeader: string; normalizedHeader: string; field: string; required: boolean; isForeignKey: boolean }> {
+  return FIELD_DEFS[category].map((d) => ({
+    templateHeader: d.templateHeader,
+    normalizedHeader: d.normalizedHeader,
+    field: d.field,
+    required: d.required,
+    isForeignKey: d.fkRef !== undefined,
+  }));
+}
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -254,19 +280,74 @@ const ASSET_TAG_REGEX = /^([A-Z]{2,5})-(\d{4})-(\d+)$/;
 export interface ParsedAssetTag {
   prefix: string;
   year: number;
+  /** Numeric sequence. Exact up to 999,999; may be imprecise for absurdly long digit strings (always "too large"). */
   seq: number;
+  /** Canonical form: upper case, SEQ zero-padded to 4 digits, no extra leading zeros. */
   raw: string;
+  /** True when the supplied padding differed from the canonical form (e.g. "LAP-2026-1"). */
+  normalised: boolean;
 }
 
-/** Parse a supplied asset tag. Returns null if structurally invalid. */
+/**
+ * Highest sequence an imported tag may carry and still be preserved
+ * (owner decision 2026-12-15). Larger values are replaced, so a single
+ * imported tag can never push a counter near its INTEGER limit.
+ */
+export const MAX_IMPORTED_ASSET_TAG_SEQUENCE = 999_999;
+
+/**
+ * Parse a supplied asset tag into its canonical form, or null if it is not a
+ * tag at all. Case-insensitive.
+ *
+ * Short and over-padded sequences are normalised to the standard generated
+ * format (owner decision 2026-12-15): "LAP-2026-1", "LAP-2026-001" and
+ * "LAP-2026-00001" all become "LAP-2026-0001". All uniqueness checks (against
+ * existing assets and other rows) use this canonical form, so two spellings
+ * of the same number can never both be stored.
+ *
+ * Structural only: the preservation limits (sequence ≤ 999,999, year not in
+ * the future) are checked by assetTagPreservationProblem.
+ */
 export function parseAssetTag(raw: string): ParsedAssetTag | null {
-  const m = ASSET_TAG_REGEX.exec(raw.toUpperCase());
+  const upper = raw.trim().toUpperCase();
+  const m = ASSET_TAG_REGEX.exec(upper);
   if (!m) return null;
+  const prefix = m[1]!;
   const year = parseInt(m[2]!, 10);
-  const seq  = parseInt(m[3]!, 10);
-  if (year < 2000 || seq < 1) return null;
-  return { prefix: m[1]!, year, seq, raw: raw.toUpperCase() };
+  const digits = m[3]!.replace(/^0+/, "");
+  if (year < 2000 || digits === "") return null; // year too early, or sequence 0
+  const canonical = `${prefix}-${year}-${digits.padStart(4, "0")}`;
+  return { prefix, year, seq: Number(digits), raw: canonical, normalised: canonical !== upper };
 }
+
+export type AssetTagPreservationProblem = "SEQUENCE_TOO_LARGE" | "FUTURE_YEAR";
+
+/**
+ * Why a well-formed tag still may not be preserved, or null if it may.
+ * The current year is computed at call time (server clock), the same way
+ * asset-tag generation computes it.
+ */
+export function assetTagPreservationProblem(
+  tag: ParsedAssetTag,
+  currentYear: number = new Date().getFullYear()
+): AssetTagPreservationProblem | null {
+  if (tag.seq > MAX_IMPORTED_ASSET_TAG_SEQUENCE) return "SEQUENCE_TOO_LARGE";
+  if (tag.year > currentYear) return "FUTURE_YEAR";
+  return null;
+}
+
+/**
+ * Asset-tag issue codes meaning "the supplied tag will NOT be preserved".
+ * ASSET_TAG_SEQUENCE_GAP is deliberately absent: a gap is informational only.
+ */
+export const ASSET_TAG_REPLACEMENT_CODES: ReadonlySet<string> = new Set([
+  "INVALID_ASSET_TAG_FORMAT",
+  "ASSET_TAG_SEQUENCE_TOO_LARGE",
+  "ASSET_TAG_FUTURE_YEAR",
+  "ASSET_TAG_PREFIX_MISMATCH",
+  "ASSET_TAG_CONFLICT",
+  "ASSET_TAG_WITHIN_WORKBOOK_CONFLICT",
+]);
 
 // ---------------------------------------------------------------------------
 // Department-code format validation
@@ -436,7 +517,8 @@ function getDuplicateCheckSpecs(category: ImportCategory): DuplicateCheckSpec[] 
       return [{ field: "sku", templateHeader: "SKU *", severity: "ERROR", normalize: "uppercase" }];
     case "employees":
       return [
-        { field: "employeeNumber", templateHeader: "Employee Number *", severity: "ERROR", normalize: "trim" },
+        // Blank numbers are skipped: several rows without a number are not duplicates.
+        { field: "employeeNumber", templateHeader: "Employee Number",   severity: "ERROR", normalize: "trim" },
         { field: "email",          templateHeader: "Email *",           severity: "ERROR", normalize: "lowercase" },
       ];
     case "departments":
@@ -570,6 +652,8 @@ function detectAssetTagWithinWorkbookConflict(
     if (rawTag === "") continue;
     const parsed = parseAssetTag(rawTag);
     if (!parsed) continue; // structurally invalid — excluded
+    if (assetTagPreservationProblem(parsed) !== null) continue; // too large / future — replaced anyway
+    // Keyed by the canonical form, so "LAP-2026-1" and "LAP-2026-0001" collide.
 
     // If prefix information is available, only include correctly-prefixed tags
     if (resolvedCategoryPrefixes) {
@@ -597,7 +681,7 @@ function detectAssetTagWithinWorkbookConflict(
         severity: "WARNING",
         code: "ASSET_TAG_WITHIN_WORKBOOK_CONFLICT",
         column: "Asset Tag",
-        message: `Asset tag "${tag}" also appears in ${conflictRows}. Each row will receive an independently generated tag.`,
+        message: `Asset tag "${tag}" also appears in ${conflictRows} (compared in the standard format). Each row will receive an independently generated tag.`,
         value: tag,
       });
     }
@@ -640,7 +724,7 @@ async function runDatabaseChecks(
   const categoryCache   = new Map<string, Array<{ id: string; name: string; tagPrefix: string | null; isSerialized: boolean }>>();
   const departmentCache = new Map<string, Array<{ id: string; name: string }>>();
   const locationCache   = new Map<string, Array<{ id: string; name: string }>>();
-  const employeeByNumCache = new Map<string, Array<{ id: string; employeeNumber: string }>>();
+  const employeeByNumCache = new Map<string, Array<{ id: string; employeeNumber: string | null }>>();
 
   // resolved maps: rowIndex → resolved UUID (or null = not resolved)
   const resolvedCategory   = new Map<number, string | null>();
@@ -777,7 +861,12 @@ async function runDatabaseChecks(
       const distinct = collectDistinctValues(rows, originalKey);
       if (distinct.size > 0) {
         const nums = Array.from(distinct.keys());
-        const found = await prisma.employee.findMany({ where: { employeeNumber: { in: nums } } });
+        // Only non-blank numbers are looked up, and `in` never matches NULL, so
+        // employees without a number can never be matched by number.
+        const found = await prisma.employee.findMany({
+          where: { employeeNumber: { in: nums } },
+          select: { id: true, employeeNumber: true },
+        });
         for (const [num] of distinct) {
           if (!employeeByNumCache.has(num)) employeeByNumCache.set(num, found.filter((r) => r.employeeNumber === num));
         }
@@ -795,8 +884,13 @@ async function runDatabaseChecks(
           rowResults[r.rowIndex]!.issues.push({ severity: "ERROR", code: "REFERENCE_NOT_FOUND", column: colDisplay,
             message: `No employee with number "${v}" was found. Correct the employee number or remove it.`, value: truncate(v) });
           resolvedEmpByNum.set(r.rowIndex, null);
+        } else if (matches.length > 1) {
+          // Unreachable while the unique index exists; never pick one arbitrarily.
+          rowResults[r.rowIndex]!.issues.push({ severity: "ERROR", code: "AMBIGUOUS_REFERENCE", column: colDisplay,
+            message: `Employee number "${v}" matches more than one employee. Resolve the duplicate before importing.`, value: truncate(v) });
+          resolvedEmpByNum.set(r.rowIndex, null);
         } else {
-          // employeeNumber is @unique — at most 1 match
+          // Exactly one match on a non-blank, unique employee number.
           resolvedEmpByNum.set(r.rowIndex, matches[0]!.id);
         }
       }
@@ -813,6 +907,24 @@ async function runDatabaseChecks(
     await validateAssetTags(rows, defs, headerMap, rowResults, resolvedCatPrefix);
     // Run within-workbook tag conflict detection now that we have category prefixes
     detectAssetTagWithinWorkbookConflict(rows, defs, headerMap, rowResults, resolvedCatPrefix);
+  }
+
+  // ---- Asset-tag preservation decision (F-6) -------------------------------
+  // A supplied tag is preserved only if it parsed and received none of the
+  // replacement warnings above. The decision is persisted in
+  // resolvedData.preservedAssetTag (the normalised tag, or null) so that
+  // execution preserves exactly the tags this preview promised; execution
+  // re-verifies it inside the row transaction.
+  const preservedTagByRow = new Map<number, string | null>();
+  if (category === "serialized_assets") {
+    const tagDef = defs.find((d) => d.field === "assetTag");
+    const tagKey = tagDef ? headerMap.get(tagDef.normalizedHeader) : undefined;
+    for (const r of rows) {
+      const rawTag = tagKey ? cellStr(r.data[tagKey]) : "";
+      const parsed = rawTag === "" ? null : parseAssetTag(rawTag);
+      const replaced = rowResults[r.rowIndex]!.issues.some((i) => ASSET_TAG_REPLACEMENT_CODES.has(i.code));
+      preservedTagByRow.set(r.rowIndex, parsed && !replaced ? parsed.raw : null);
+    }
   }
 
   // ---- Persist resolved FK UUIDs to resolvedData --------------------------
@@ -850,6 +962,9 @@ async function runDatabaseChecks(
       }
       if (resolvedEmpByNum.has(r.rowIndex)) {
         resolved.managerEmployeeId = resolvedEmpByNum.get(r.rowIndex) ?? null;
+      }
+      if (category === "serialized_assets") {
+        resolved.preservedAssetTag = preservedTagByRow.get(r.rowIndex) ?? null;
       }
 
       resolvedUpdates.push({ rowId: dbRow.id, resolvedData: resolved });
@@ -915,11 +1030,11 @@ async function runUniquenessChecks(
 
   if (category === "employees") {
     specs.push({
-      field: "employeeNumber", templateHeader: "Employee Number *",
+      field: "employeeNumber", templateHeader: "Employee Number",
       severity: "ERROR", normalize: (s) => s.trim(),
       dbCheck: async (vals) => {
         const found = await prisma.employee.findMany({ where: { employeeNumber: { in: vals } }, select: { employeeNumber: true } });
-        return found.map((r) => r.employeeNumber);
+        return found.flatMap((r) => (r.employeeNumber === null ? [] : [r.employeeNumber]));
       },
     });
     specs.push({
@@ -1054,6 +1169,8 @@ async function validateAssetTags(
   const tagKey = headerMap.get(tagDef.normalizedHeader);
   if (!tagKey) return;
 
+  const currentYear = new Date().getFullYear();
+
   // Collect all supplied non-blank tags that need checking
   const tagsToCheck: Array<{ rowIndex: number; parsed: ParsedAssetTag }> = [];
 
@@ -1065,10 +1182,38 @@ async function validateAssetTags(
     if (!parsed) {
       rowResults[r.rowIndex]!.issues.push({
         severity: "WARNING", code: "INVALID_ASSET_TAG_FORMAT", column: "Asset Tag",
-        message: `Supplied asset tag "${truncate(rawTag)}" is not in the expected format ({PREFIX}-{YEAR}-{SEQ}). A replacement will be generated.`,
+        message: `Supplied asset tag "${truncate(rawTag)}" is not in the expected format ({PREFIX}-{YEAR}-{SEQ}, sequence zero-padded to 4 digits, e.g. LAP-2026-0001). A replacement will be generated.`,
         value: truncate(rawTag),
       });
       continue;
+    }
+
+    // Preservation limits (owner decisions 2026-12-15)
+    const problem = assetTagPreservationProblem(parsed, currentYear);
+    if (problem === "SEQUENCE_TOO_LARGE") {
+      rowResults[r.rowIndex]!.issues.push({
+        severity: "WARNING", code: "ASSET_TAG_SEQUENCE_TOO_LARGE", column: "Asset Tag",
+        message: `Supplied asset tag "${truncate(rawTag)}" has a sequence number above the maximum of ${MAX_IMPORTED_ASSET_TAG_SEQUENCE.toLocaleString("en-US")} for imported tags. A replacement will be generated.`,
+        value: truncate(rawTag),
+      });
+      continue;
+    }
+    if (problem === "FUTURE_YEAR") {
+      rowResults[r.rowIndex]!.issues.push({
+        severity: "WARNING", code: "ASSET_TAG_FUTURE_YEAR", column: "Asset Tag",
+        message: `Supplied asset tag "${truncate(rawTag)}" is dated ${parsed.year}, which is after the current year (${currentYear}). A replacement will be generated.`,
+        value: truncate(rawTag),
+      });
+      continue;
+    }
+
+    // Informational: short / over-padded sequence normalised to the standard format.
+    if (parsed.normalised) {
+      rowResults[r.rowIndex]!.issues.push({
+        severity: "WARNING", code: "ASSET_TAG_NORMALISED", column: "Asset Tag",
+        message: `Supplied asset tag "${truncate(rawTag)}" will be checked and stored in the standard format as "${parsed.raw}".`,
+        value: truncate(rawTag),
+      });
     }
 
     // Prefix check

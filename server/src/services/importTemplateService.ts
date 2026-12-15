@@ -180,7 +180,8 @@ const STOCK_ITEMS_TEMPLATE: TemplateSpec = {
  *   - EmployeeStatus enum: ACTIVE | INACTIVE | TRANSFERRED | TERMINATED
  *
  * Notes:
- *   - employeeNumber: unique identifier, max 50 characters.
+ *   - employeeNumber: OPTIONAL (NSS personnel and others may have none);
+ *     unique when supplied, max 50 characters. Leave blank if none.
  *   - email: unique across all employees, valid email format.
  *   - departmentName / locationName: resolved by name during import.
  *   - status: defaults to ACTIVE if omitted.
@@ -188,7 +189,7 @@ const STOCK_ITEMS_TEMPLATE: TemplateSpec = {
 const EMPLOYEES_TEMPLATE: TemplateSpec = {
   sheetName: "Employees",
   columns: [
-    { header: "Employee Number *",  width: 20 },
+    { header: "Employee Number",    width: 20 },
     { header: "First Name *",       width: 18 },
     { header: "Last Name *",        width: 18 },
     { header: "Email *",            width: 30 },

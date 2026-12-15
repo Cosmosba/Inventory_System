@@ -5,11 +5,12 @@
   "main": "index.js",
   "scripts": {
     "dev": "tsx watch src/server.ts",
-    "build": "tsc",
-    "start": "node dist/server.js",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/src/server.js",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test src/__tests__/**/*.test.ts",
-    "seed:roles": "tsx src/scripts/seedRolesAndPermissions.ts"
+    "seed:roles": "tsx src/scripts/seedRolesAndPermissions.ts",
+    "bootstrap:admin": "tsx src/scripts/createInitialAdmin.ts"
   },
   "keywords": [],
   "author": "",

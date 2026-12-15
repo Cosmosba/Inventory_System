@@ -1,0 +1,10 @@
+{
+  // Production build: same settings as tsconfig.json, without the tests.
+  // Output layout: dist/src/server.js (rootDir is the server folder because
+  // the generated Prisma client and prisma.config.ts are compiled too).
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "."
+  },
+  "exclude": ["node_modules", "dist", "generated", "src/__tests__"]
+}

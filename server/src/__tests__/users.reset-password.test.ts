@@ -11,68 +11,25 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 
 // ---------------------------------------------------------------------------
-// 1. Default password generation — reused from userService
+// 1. Temporary password generation — shared generateTemporaryPassword()
+//    (the name-based generator was removed; see
+//    users.reset-and-eligibility.db.test.ts for the end-to-end checks)
 // ---------------------------------------------------------------------------
 
-describe("resetPassword — default password generation", () => {
-  function generateDefaultPassword(firstName: string, lastName: string): string {
-    const first = firstName.trim();
-    const last = lastName.trim();
-    if (first.length < 2) {
-      throw new Error(
-        "Employee first name must be at least 2 characters to generate a default password."
-      );
-    }
-    if (last.length < 1) {
-      throw new Error("Employee last name must not be empty to generate a default password.");
-    }
-    return (first.slice(0, 2) + last).toLowerCase();
-  }
-
-  it("generates cobaidoo for Cosmos Baidoo", () => {
-    assert.equal(generateDefaultPassword("Cosmos", "Baidoo"), "cobaidoo");
+describe("resetPassword — temporary password generation", () => {
+  it("produces a 24-character base64url string", async () => {
+    const { generateTemporaryPassword } = await import("../services/passwordService.js");
+    assert.match(generateTemporaryPassword(), /^[A-Za-z0-9_-]{24}$/);
   });
 
-  it("generates jomensah for John Mensah", () => {
-    assert.equal(generateDefaultPassword("John", "Mensah"), "jomensah");
+  it("is random: 500 calls give 500 distinct values", async () => {
+    const { generateTemporaryPassword } = await import("../services/passwordService.js");
+    const seen = new Set(Array.from({ length: 500 }, () => generateTemporaryPassword()));
+    assert.equal(seen.size, 500);
   });
-
-  it("trims surrounding whitespace from names", () => {
-    assert.equal(generateDefaultPassword("  Cosmos  ", "  Baidoo  "), "cobaidoo");
-  });
-
-  it("lowercases the result", () => {
-    const result = generateDefaultPassword("COSMOS", "BAIDOO");
-    assert.equal(result, result.toLowerCase());
-  });
-
-  it("throws when firstName is too short", () => {
-    assert.throws(
-      () => generateDefaultPassword("A", "Baidoo"),
-      /first name must be at least 2 characters/
-    );
-  });
-
-  it("throws when firstName is only whitespace", () => {
-    assert.throws(
-      () => generateDefaultPassword("   ", "Baidoo"),
-      /first name must be at least 2 characters/
-    );
-  });
-
-  it("throws when lastName is empty", () => {
-    assert.throws(
-      () => generateDefaultPassword("Cosmos", ""),
-      /last name must not be empty/
-    );
-  });
-
-  it("throws when lastName is only whitespace", () => {
-    assert.throws(
-      () => generateDefaultPassword("Cosmos", "   "),
-      /last name must not be empty/
-    );
-  });
+  // "userService no longer exports a name-based generator" is checked in
+  // users.reset-and-eligibility.db.test.ts (RS-2): importing userService
+  // needs the database environment, which this file deliberately avoids.
 });
 
 // ---------------------------------------------------------------------------
@@ -113,19 +70,19 @@ describe("resetPassword — mustChangePassword flag", () => {
     const response = {
       success: true,
       message: "Password reset successfully",
-      data: { defaultPassword: "cobaidoo" },
+      data: { temporaryPassword: "cobaidoo" },
     };
     assert.ok(!("passwordHash" in response));
     assert.ok(!("passwordHash" in response.data));
   });
 
-  it("defaultPassword is returned at the top level of data", () => {
+  it("temporaryPassword is returned at the top level of data", () => {
     const response = {
       success: true,
       message: "Password reset successfully",
-      data: { defaultPassword: "cobaidoo" },
+      data: { temporaryPassword: "cobaidoo" },
     };
-    assert.equal(response.data.defaultPassword, "cobaidoo");
+    assert.equal(response.data.temporaryPassword, "cobaidoo");
   });
 });
 
@@ -240,10 +197,10 @@ describe("resetPassword — error response contracts", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 7. revokeAllSessions — argument contract
+// 7. revokeAllSessionsTx — argument contract
 // ---------------------------------------------------------------------------
 
-describe("revokeAllSessions — argument contract", () => {
+describe("revokeAllSessionsTx — argument contract", () => {
   function buildRevokeAllArgs(userId: string) {
     return {
       where: { userId, revokedAt: null },
@@ -282,11 +239,11 @@ describe("revokeAllSessions — argument contract", () => {
 });
 
 // ---------------------------------------------------------------------------
-// 8. revokeAllSessions vs revokeOtherSessions — distinction
+// 8. revokeAllSessionsTx vs revokeOtherSessions — distinction
 // ---------------------------------------------------------------------------
 
-describe("revokeAllSessions vs revokeOtherSessions — distinction", () => {
-  it("revokeAllSessions has no id exclusion — all sessions are revoked", () => {
+describe("revokeAllSessionsTx vs revokeOtherSessions — distinction", () => {
+  it("revokeAllSessionsTx has no id exclusion — all sessions are revoked", () => {
     const allArgs = { where: { userId: "u1", revokedAt: null } };
     assert.ok(!("id" in allArgs.where));
   });
@@ -395,16 +352,16 @@ describe("seed — permission identifiers and assignments", () => {
 // ---------------------------------------------------------------------------
 
 describe("resetPassword — administrator self-reset", () => {
-  it("revokeAllSessions on self revokes all sessions including the current one", () => {
+  it("revokeAllSessionsTx on self revokes all sessions including the current one", () => {
     const adminUserId = "admin-id";
     const args = { where: { userId: adminUserId, revokedAt: null } };
     assert.ok(!("id" in args.where));
     assert.equal(args.where.userId, adminUserId);
   });
 
-  it("defaultPassword is present in the response regardless of self-reset", () => {
-    const responseData = { defaultPassword: "cobaidoo" };
-    assert.ok("defaultPassword" in responseData);
+  it("temporaryPassword is present in the response regardless of self-reset", () => {
+    const responseData = { temporaryPassword: "cobaidoo" };
+    assert.ok("temporaryPassword" in responseData);
   });
 });
 
@@ -415,20 +372,20 @@ describe("resetPassword — administrator self-reset", () => {
 describe("resetPassword — session revocation is not silent", () => {
   it("a revocation failure propagates rather than being swallowed", async () => {
     // Simulate the controller's call sequence:
-    // resetUserPassword() succeeds → revokeAllSessions() throws → error propagates.
+    // resetUserPassword() succeeds → revokeAllSessionsTx() throws → error propagates.
     // The controller must NOT catch the error and return 200.
     async function simulateController(
       revokeImpl: () => Promise<void>
     ): Promise<{ status: number; body: object } | { threw: true }> {
       try {
         // Step 1: password reset succeeds (simulated)
-        const defaultPassword = "cobaidoo";
+        const temporaryPassword = "cobaidoo";
 
         // Step 2: revocation — NOT wrapped in .catch()
         await revokeImpl();
 
         // Step 3: only reached if revocation succeeded
-        return { status: 200, body: { success: true, data: { defaultPassword } } };
+        return { status: 200, body: { success: true, data: { temporaryPassword } } };
       } catch {
         return { threw: true };
       }
@@ -445,21 +402,21 @@ describe("resetPassword — session revocation is not silent", () => {
     );
   });
 
-  it("defaultPassword is never returned when revocation throws", async () => {
+  it("temporaryPassword is never returned when revocation throws", async () => {
     let passwordLeaked = false;
 
     async function simulateController(
       revokeImpl: () => Promise<void>
     ): Promise<void> {
-      const defaultPassword = "cobaidoo";
+      const temporaryPassword = "cobaidoo";
       await revokeImpl(); // throws — must not reach the line below
       passwordLeaked = true;
-      void defaultPassword;
+      void temporaryPassword;
     }
 
     await simulateController(async () => { throw new Error("revoke failed"); }).catch(() => {});
     assert.equal(passwordLeaked, false,
-      "defaultPassword must not be returned when revocation throws"
+      "temporaryPassword must not be returned when revocation throws"
     );
   });
 });
@@ -474,8 +431,11 @@ describe("resetPassword — session revocation is not silent", () => {
  * - POST /api/users/:userId/reset-password with invalid UUID param → 400.
  * - POST /api/users/:userId/reset-password with unknown userId → 404.
  * - POST /api/users/:userId/reset-password with user having no employeeId → 422.
- * - POST /api/users/:userId/reset-password with valid payload → 200, returns defaultPassword.
- * - After reset, target user's passwordHash verifies against the generated default password.
+ * - POST /api/users/:userId/reset-password with valid payload → 200, returns temporaryPassword
+ *   (a random temporary password).
+ * - After reset, target user's passwordHash verifies against the generated temporary password.
+ *
+ * These are now executed in users.reset-and-eligibility.db.test.ts.
  * - After reset, target user's mustChangePassword = true in the database.
  * - After reset, all target user's sessions are revoked.
  * - After reset, admin's own session remains active (when resetting another user).

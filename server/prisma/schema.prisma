@@ -130,7 +130,12 @@ model Location {
 
 model Employee {
   id             String         @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  employeeNumber String         @unique @db.VarChar(50)
+  /// Optional official employee number (NSS personnel and others may have none).
+  /// Unique when present; any number of employees may have NULL. Blank strings
+  /// (including whitespace-only) are rejected by the CHECK constraint
+  /// employees_employeeNumber_not_blank.
+  /// The internal id remains the permanent identifier for every relationship.
+  employeeNumber String?        @unique @db.VarChar(50)
   firstName      String         @db.VarChar(100)
   lastName       String         @db.VarChar(100)
   email          String         @unique @db.VarChar(255)
@@ -781,6 +786,10 @@ model ImportRow {
   resolvedData    Json?
   status          ImportRowStatus @default(PENDING)
   errorMessage    String?       @db.Text
+  /// Notes recorded by execution for a processed row (e.g. the supplied Asset
+  /// Tag and whether it was preserved or replaced, with the reason). Null when
+  /// execution had nothing to report. Never contains FK UUIDs or secrets.
+  executionNotes  Json?
   /// UUID of the entity created from this row, if successful
   createdEntityId String?       @db.Uuid
   createdAt       DateTime      @default(now()) @db.Timestamptz

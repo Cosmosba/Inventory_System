@@ -16,7 +16,8 @@ export class EmployeeServiceError extends Error {
 
 export interface EmployeeListItem {
   id: string;
-  employeeNumber: string;
+  /** Optional — null for employees without an official number (e.g. NSS personnel). */
+  employeeNumber: string | null;
   firstName: string;
   lastName: string;
   email: string;
@@ -141,8 +142,20 @@ export async function getEmployeeById(id: string): Promise<EmployeeDetail> {
   return emp;
 }
 
+/**
+ * Normalise an optional employee number: trim; blank / null / undefined → null.
+ * A missing number is always stored as NULL, never as an empty string
+ * (enforced in the database by employees_employeeNumber_not_blank).
+ */
+export function normalizeEmployeeNumber(value: string | null | undefined): string | null {
+  if (value === null || value === undefined) return null;
+  const trimmed = value.trim();
+  return trimmed === "" ? null : trimmed;
+}
+
 export interface CreateEmployeeInput {
-  employeeNumber: string;
+  /** Optional. Omitted, null or blank → stored as NULL. */
+  employeeNumber?: string | null;
   firstName: string;
   lastName: string;
   email: string;
@@ -158,13 +171,18 @@ export interface CreateEmployeeInput {
  * Does NOT perform pre-tx department/location existence checks — caller is responsible.
  */
 export async function createEmployeeCore(
-  input: CreateEmployeeInput,
+  /**
+   * status: import-only (F-7). Omitted → ACTIVE, exactly as before. The HTTP
+   * create path (createEmployee) does not accept a status and is unchanged.
+   */
+  input: CreateEmployeeInput & { status?: EmployeeStatus },
   initiatorUserId: string | null,
   tx: PrismaTx
 ): Promise<{ id: string }> {
+  const status: EmployeeStatus = input.status ?? "ACTIVE";
   const created = await tx.employee.create({
     data: {
-      employeeNumber: input.employeeNumber.trim(),
+      employeeNumber: normalizeEmployeeNumber(input.employeeNumber),
       firstName:      input.firstName.trim(),
       lastName:       input.lastName.trim(),
       email:          input.email.trim().toLowerCase(),
@@ -172,7 +190,7 @@ export async function createEmployeeCore(
       jobTitle:       input.jobTitle?.trim() ?? null,
       departmentId:   input.departmentId ?? null,
       locationId:     input.locationId ?? null,
-      status:         "ACTIVE",
+      status,
     },
     select: { id: true },
   });
@@ -184,10 +202,11 @@ export async function createEmployeeCore(
       entityType: "employee",
       entityId:   created.id,
       newValues:  {
-        employeeNumber: input.employeeNumber.trim(),
+        employeeNumber: normalizeEmployeeNumber(input.employeeNumber),
         firstName:      input.firstName.trim(),
         lastName:       input.lastName.trim(),
         email:          input.email.trim().toLowerCase(),
+        status,
       },
     },
     tx
@@ -212,7 +231,7 @@ export async function createEmployee(
   const emp = await prisma.$transaction(async (tx) => {
     const created = await tx.employee.create({
       data: {
-        employeeNumber: input.employeeNumber.trim(),
+        employeeNumber: normalizeEmployeeNumber(input.employeeNumber),
         firstName: input.firstName.trim(),
         lastName: input.lastName.trim(),
         email: input.email.trim().toLowerCase(),
@@ -277,6 +296,8 @@ export async function createEmployee(
 }
 
 export interface UpdateEmployeeInput {
+  /** Omitted → unchanged. Value → set. null / blank → cleared (NULL). */
+  employeeNumber?: string | null;
   firstName?: string;
   lastName?: string;
   email?: string;
@@ -299,6 +320,7 @@ export async function updateEmployee(
   }
 
   const data: Record<string, unknown> = {};
+  if ("employeeNumber" in input) data.employeeNumber = normalizeEmployeeNumber(input.employeeNumber);
   if (input.firstName !== undefined) data.firstName = input.firstName.trim();
   if (input.lastName !== undefined) data.lastName = input.lastName.trim();
   if (input.email !== undefined) data.email = input.email.trim().toLowerCase();
@@ -348,7 +370,12 @@ export async function updateEmployee(
         action: "UPDATE_EMPLOYEE",
         entityType: "employee",
         entityId: id,
-        oldValues: { firstName: existing.firstName, lastName: existing.lastName, email: existing.email },
+        oldValues: {
+          firstName: existing.firstName,
+          lastName: existing.lastName,
+          email: existing.email,
+          ...("employeeNumber" in data ? { employeeNumber: existing.employeeNumber } : {}),
+        },
         newValues: data as Record<string, unknown>,
       },
       tx
