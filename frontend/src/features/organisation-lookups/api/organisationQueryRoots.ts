@@ -1,0 +1,38 @@
+import type { QueryClient } from '@tanstack/react-query'
+
+/**
+ * Root query keys of the organisation data (departments, locations,
+ * employees) and of the lookups used to pick them. Each feature builds its
+ * own keys under its root.
+ *
+ * The three record types show each other's data: an employee shows its
+ * department and location names, a department its manager and counts, a
+ * location its department. A change to any of them can therefore make the
+ * others' cached data stale, so every organisation mutation invalidates all
+ * four roots. Only queries on screen are refetched; the rest are refetched
+ * when next used.
+ */
+export const ORGANISATION_QUERY_ROOTS = {
+  departments: ['departments'],
+  locations: ['locations'],
+  employees: ['employees'],
+  lookups: ['organisation-lookups'],
+} as const
+
+/**
+ * Root keys of other records that display organisation data (an asset shows
+ * its department, location and assigned employee). They are refreshed with
+ * the organisation data so a renamed department, for example, is not shown
+ * under its old name.
+ */
+export const ORGANISATION_DEPENDENT_QUERY_ROOTS = {
+  assets: ['assets'],
+} as const
+
+export function invalidateOrganisationData(queryClient: QueryClient): Promise<void> {
+  return Promise.all(
+    [...Object.values(ORGANISATION_QUERY_ROOTS), ...Object.values(ORGANISATION_DEPENDENT_QUERY_ROOTS)].map((queryKey) =>
+      queryClient.invalidateQueries({ queryKey }),
+    ),
+  ).then(() => undefined)
+}
