@@ -35,3 +35,24 @@ export const ORGANISATION_VIEWER_SESSION = sessionWith(['VIEWER'], [
 
 /** A hypothetical read-only user of the asset register: may view assets and nothing else. */
 export const ASSET_VIEWER_SESSION = sessionWith(['VIEWER'], ['assets.view'])
+
+/** A hypothetical user who may see assignments but not assign or return, nor open assets or employees. */
+export const ASSIGNMENT_VIEWER_SESSION = sessionWith(['VIEWER'], ['assignments.view'])
+
+/** A hypothetical user who may return assets (and see assignments) but not assign them. */
+export const ASSIGNMENT_RETURNER_SESSION = sessionWith(['VIEWER'], ['assignments.view', 'assignments.return', 'assets.view'])
+
+/** A hypothetical user who may view reports and nothing else. */
+export const REPORTS_VIEWER_SESSION = sessionWith(['VIEWER'], ['reports.view'])
+
+/** A hypothetical user who may view stock and nothing else (no movements, no item changes). */
+export const STOCK_VIEWER_SESSION = sessionWith(['VIEWER'], ['stock.view'])
+
+/** A hypothetical user who may view stock and issue it, but not adjust, dispose of or edit it. */
+export const STOCK_ISSUER_SESSION = sessionWith(['VIEWER'], ['stock.view', 'stock.issue'])
+
+/** A hypothetical user who may view purchases and nothing else. */
+export const PURCHASE_VIEWER_SESSION = sessionWith(['VIEWER'], ['purchases.view'])
+
+/** A hypothetical user who may view and receive purchases, but not create, edit, confirm or cancel them. */
+export const PURCHASE_RECEIVER_SESSION = sessionWith(['VIEWER'], ['purchases.view', 'purchases.receive'])

@@ -1,13 +1,15 @@
 import { useState } from 'react'
-import { ArrowRightLeft, Pencil, UserCheck } from 'lucide-react'
-import { useParams } from 'react-router'
+import { ArrowLeftRight, ArrowRightLeft, Pencil, UserCheck } from 'lucide-react'
+import { Link, useParams } from 'react-router'
 import { RecordLoadState } from '@/components/feedback/RecordLoadState'
 import { BackLink } from '@/components/layout/BackLink'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { Button } from '@/components/ui/button'
-import { ROUTE_PATHS } from '@/config/routePaths'
+import { ROUTE_PATHS, buildFilteredListPath } from '@/config/routePaths'
+import { usePermissions } from '@/features/auth'
 import { formatPersonName } from '@/lib/formatting/personNameFormatting'
+import { PERMISSIONS } from '@/lib/permissions/permissionNames'
 import { EmployeeActionDialogs, type EmployeeActionState } from '../components/EmployeeActionDialogs'
 import { EmployeeDetailsSections } from '../components/EmployeeDetailsSections'
 import { EmployeeStatusBadge } from '../components/EmployeeStatusBadge'
@@ -19,6 +21,7 @@ export function EmployeeDetailsPage() {
   const { employeeId = '' } = useParams()
   const query = useEmployeeDetails(employeeId)
   const allowedActions = useEmployeeActionPermissions()
+  const { can } = usePermissions()
   const [action, setAction] = useState<EmployeeActionState>(null)
   const employee = query.data
 
@@ -45,6 +48,14 @@ export function EmployeeDetailsPage() {
             }
             actions={
               <>
+                {can(PERMISSIONS.assignmentsView) ? (
+                  <Button variant="outline" asChild>
+                    <Link to={buildFilteredListPath(ROUTE_PATHS.assignments, { employeeId: employee.id })}>
+                      <ArrowLeftRight aria-hidden />
+                      View assignments
+                    </Link>
+                  </Button>
+                ) : null}
                 {allowedActions.edit ? (
                   <Button variant="outline" onClick={() => setAction({ kind: 'edit', employee })}>
                     <Pencil aria-hidden />

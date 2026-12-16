@@ -39,19 +39,25 @@ describe('module registry', () => {
     expect(open).toEqual(['dashboard'])
   })
 
-  it('the dashboard, assets and the organisation modules are available in this release', () => {
+  it('the dashboard, inventory, organisation and purchasing modules are available in this release', () => {
     expect(ALL_MODULES.filter((entry) => entry.status === 'available').map((entry) => entry.id)).toEqual([
       'dashboard',
       'assets',
+      'assignments',
+      'stock',
       'employees',
       'departments',
       'locations',
+      'purchasing',
     ])
   })
 
   it('guards the available modules with their backend view permissions', () => {
     const requirementOf = (id: string) => ALL_MODULES.find((entry) => entry.id === id)?.requirement
     expect(requirementOf('assets')).toEqual({ kind: 'all', permissions: ['assets.view'] })
+    expect(requirementOf('assignments')).toEqual({ kind: 'all', permissions: ['assignments.view'] })
+    expect(requirementOf('stock')).toEqual({ kind: 'all', permissions: ['stock.view'] })
+    expect(requirementOf('purchasing')).toEqual({ kind: 'all', permissions: ['purchases.view'] })
     expect(requirementOf('departments')).toEqual({ kind: 'all', permissions: ['departments.view'] })
     expect(requirementOf('locations')).toEqual({ kind: 'all', permissions: ['locations.view'] })
     expect(requirementOf('employees')).toEqual({ kind: 'all', permissions: ['employees.view'] })

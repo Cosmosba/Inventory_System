@@ -35,6 +35,11 @@ const TEXTS: Record<OrganisationLookupKind, { placeholder: string; searchPlaceho
     searchPlaceholder: 'Search by name, email or number',
     emptyMessage: 'No employees match.',
   },
+  activeEmployees: {
+    placeholder: 'Select an active employee',
+    searchPlaceholder: 'Search by name, email or number',
+    emptyMessage: 'No active employees match.',
+  },
 }
 
 /** A LookupCombobox whose options are searched on the backend while it is open. */
@@ -79,4 +84,9 @@ export function LocationCombobox(props: OrganisationLookupComboboxProps) {
 /** Picks an employee by internal id; searches name, email, employee number and job title. */
 export function EmployeeCombobox(props: OrganisationLookupComboboxProps) {
   return <OrganisationLookupCombobox kind="employees" {...props} />
+}
+
+/** Like EmployeeCombobox, but offers only employees with the status Active (e.g. to receive an asset). */
+export function ActiveEmployeeCombobox(props: OrganisationLookupComboboxProps) {
+  return <OrganisationLookupCombobox kind="activeEmployees" {...props} />
 }

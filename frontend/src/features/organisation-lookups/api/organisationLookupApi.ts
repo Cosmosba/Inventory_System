@@ -78,12 +78,19 @@ const LOOKUP_PATHS: Record<OrganisationLookupKind, string> = {
   departments: '/departments',
   locations: '/locations',
   employees: '/employees',
+  activeEmployees: '/employees',
+}
+
+/** Fixed filters of a lookup, e.g. only active employees can receive an asset. */
+const LOOKUP_FILTERS: Partial<Record<OrganisationLookupKind, Record<string, string>>> = {
+  activeEmployees: { status: 'ACTIVE' },
 }
 
 const OPTION_MAPPERS: Record<OrganisationLookupKind, (record: never) => LookupOption> = {
   departments: toDepartmentOption,
   locations: toLocationOption,
   employees: toEmployeeOption,
+  activeEmployees: toEmployeeOption,
 }
 
 /** GET /api/{departments|locations|employees}?search=…&pageSize=25 as picker options. */
@@ -93,7 +100,7 @@ export async function searchOrganisationOptions(
   signal?: AbortSignal,
 ): Promise<OrganisationLookupResult> {
   const response = await apiClient.get<ApiSuccessResponse<PaginatedResult<never>>>(LOOKUP_PATHS[kind], {
-    query: { search: search.trim(), page: 1, pageSize: LOOKUP_PAGE_SIZE },
+    query: { ...LOOKUP_FILTERS[kind], search: search.trim(), page: 1, pageSize: LOOKUP_PAGE_SIZE },
     signal,
   })
   return { options: response.data.items.map(OPTION_MAPPERS[kind]), total: response.data.total }
@@ -106,6 +113,15 @@ export async function fetchDepartmentOption(departmentId: string, signal?: Abort
     { signal },
   )
   return toDepartmentOption(response.data.department)
+}
+
+/** GET /api/employees/:id as a picker option, to label an employee chosen elsewhere (e.g. in a URL filter). */
+export async function fetchEmployeeOption(employeeId: string, signal?: AbortSignal): Promise<LookupOption> {
+  const response = await apiClient.get<ApiSuccessResponse<{ employee: EmployeeLookupRecord }>>(
+    `/employees/${encodeURIComponent(employeeId)}`,
+    { signal },
+  )
+  return toEmployeeOption(response.data.employee)
 }
 
 /** GET /api/locations/:id as a picker option, to label a location chosen elsewhere (e.g. in a URL filter). */

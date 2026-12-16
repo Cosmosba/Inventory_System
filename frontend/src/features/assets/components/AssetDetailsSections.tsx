@@ -11,12 +11,18 @@ import { ASSET_STATUS_PRESENTATION } from '../formatting/assetStatusPresentation
 import { formatAssigneeName, formatPurchaseCost, getWarrantyState } from '../formatting/assetValueFormatting'
 import { getLifecycleBlockReason } from '../rules/assetLifecycleRules'
 import type { AssetDetails } from '../types/asset.types'
+import type { AssetAssignmentSectionRenderer } from '../types/assetDetailsExtension.types'
 import { AssetAssignmentHistory } from './AssetAssignmentHistory'
 import { AssetConditionBadge, AssetStatusBadge } from './AssetStatusBadge'
 import { AssetTagValue } from './AssetTagValue'
 
 /** The asset's details page body. */
-export function AssetDetailsSections({ asset }: { asset: AssetDetails }) {
+interface AssetDetailsSectionsProps {
+  asset: AssetDetails
+  renderAssignmentSection?: AssetAssignmentSectionRenderer
+}
+
+export function AssetDetailsSections({ asset, renderAssignmentSection }: AssetDetailsSectionsProps) {
   const { can } = usePermissions()
 
   /** A related record's name, linked to its page when the user may open it. */
@@ -37,6 +43,17 @@ export function AssetDetailsSections({ asset }: { asset: AssetDetails }) {
   const warranty = getWarrantyState(asset.warrantyExpiryDate, getTodayAsIsoDate())
   const lifecycleBlockReason = getLifecycleBlockReason(asset.status)
   const assignee = asset.currentAssignee
+  const recentHistory = (
+    <Card>
+      <CardHeader>
+        <CardTitle>Assignment history</CardTitle>
+        <CardDescription>The most recent completed assignments (up to five), newest first.</CardDescription>
+      </CardHeader>
+      <CardContent>
+        <AssetAssignmentHistory assignments={asset.assignments} />
+      </CardContent>
+    </Card>
+  )
 
   return (
     <div className="grid gap-6 lg:grid-cols-3">
@@ -107,15 +124,7 @@ export function AssetDetailsSections({ asset }: { asset: AssetDetails }) {
             />
           </CardContent>
         </Card>
-        <Card>
-          <CardHeader>
-            <CardTitle>Assignment history</CardTitle>
-            <CardDescription>The most recent completed assignments (up to five), newest first.</CardDescription>
-          </CardHeader>
-          <CardContent>
-            <AssetAssignmentHistory assignments={asset.assignments} />
-          </CardContent>
-        </Card>
+        {renderAssignmentSection ? renderAssignmentSection(asset, recentHistory) : recentHistory}
       </div>
       <div className="flex flex-col gap-6">
         <Card>
@@ -123,7 +132,7 @@ export function AssetDetailsSections({ asset }: { asset: AssetDetails }) {
             <CardTitle>Current placement</CardTitle>
             <CardDescription>
               {assignee
-                ? 'Assigned to an employee. Assignment and return are recorded separately from this record.'
+                ? 'Assigned to an employee. Assignment and return are recorded as assignments.'
                 : 'Not assigned to an employee.'}
             </CardDescription>
           </CardHeader>

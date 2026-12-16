@@ -1,12 +1,21 @@
 import { createBrowserRouter, type RouteObject } from 'react-router'
 import { MODULE_SECTIONS, type ModuleId } from '@/config/moduleRegistry'
 import { ROUTE_PATHS } from '@/config/routePaths'
-import { AssetDetailsPage, AssetListPage } from '@/features/assets'
+import { AssetDetailsPage, AssetListPage, type AssetAssignmentSectionRenderer } from '@/features/assets'
+import { AssetAssignmentSection, AssignmentDetailsPage, AssignmentListPage } from '@/features/assignments'
 import { ChangePasswordPage, LoginPage } from '@/features/auth'
 import { DashboardPage } from '@/features/dashboard'
 import { DepartmentDetailsPage, DepartmentListPage } from '@/features/departments'
 import { EmployeeDetailsPage, EmployeeListPage } from '@/features/employees'
 import { LocationDetailsPage, LocationListPage } from '@/features/locations'
+import {
+  EditPurchasePage,
+  NewPurchasePage,
+  PurchaseDetailsPage,
+  PurchaseListPage,
+  ReceivePurchasePage,
+} from '@/features/purchasing'
+import { StockItemDetailsPage, StockListPage, StockMovementsPage } from '@/features/stock'
 import { AuthenticatedAppLayout } from '../layout/AuthenticatedAppLayout'
 import { ModuleNotYetAvailablePage } from '../pages/ModuleNotYetAvailablePage'
 import { NotFoundPage } from '../pages/NotFoundPage'
@@ -22,13 +31,66 @@ import type { AppRouteHandle } from './routeMetadata'
  * built: add its routes here and set its status to 'available' in
  * src/config/moduleRegistry.ts. (The dashboard is registered separately below.)
  */
+/**
+ * The asset page shows the complete assignment history and the assign and
+ * return actions from the assignments feature (the assets feature does not
+ * depend on it).
+ */
+const renderAssetAssignmentSection: AssetAssignmentSectionRenderer = (asset, fallback) => (
+  <AssetAssignmentSection asset={asset} fallback={fallback} />
+)
+
 const MODULE_ROUTES: Partial<Record<ModuleId, RouteObject[]>> = {
   assets: [
     { index: true, element: <AssetListPage /> },
     {
       path: ':assetId',
-      element: <AssetDetailsPage />,
+      element: <AssetDetailsPage renderAssignmentSection={renderAssetAssignmentSection} />,
       handle: { title: 'Asset details' } satisfies AppRouteHandle,
+    },
+  ],
+  assignments: [
+    { index: true, element: <AssignmentListPage /> },
+    {
+      path: ':assignmentId',
+      element: <AssignmentDetailsPage />,
+      handle: { title: 'Assignment details' } satisfies AppRouteHandle,
+    },
+  ],
+  stock: [
+    { index: true, element: <StockListPage /> },
+    {
+      path: 'movements',
+      element: <StockMovementsPage />,
+      handle: { title: 'Stock movements' } satisfies AppRouteHandle,
+    },
+    {
+      path: ':stockItemId',
+      element: <StockItemDetailsPage />,
+      handle: { title: 'Stock item' } satisfies AppRouteHandle,
+    },
+  ],
+  purchasing: [
+    { index: true, element: <PurchaseListPage /> },
+    {
+      path: 'new',
+      element: <NewPurchasePage />,
+      handle: { title: 'New purchase' } satisfies AppRouteHandle,
+    },
+    {
+      path: ':purchaseId',
+      element: <PurchaseDetailsPage />,
+      handle: { title: 'Purchase details' } satisfies AppRouteHandle,
+    },
+    {
+      path: ':purchaseId/edit',
+      element: <EditPurchasePage />,
+      handle: { title: 'Edit purchase' } satisfies AppRouteHandle,
+    },
+    {
+      path: ':purchaseId/receive',
+      element: <ReceivePurchasePage />,
+      handle: { title: 'Receive items' } satisfies AppRouteHandle,
     },
   ],
   employees: [

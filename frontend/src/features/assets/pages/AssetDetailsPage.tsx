@@ -17,9 +17,15 @@ import {
 } from '../hooks/useAssetActionPermissions'
 import { useAssetDetails } from '../hooks/useAssetDetails'
 import type { AssetDetails } from '../types/asset.types'
+import type { AssetAssignmentSectionRenderer } from '../types/assetDetailsExtension.types'
+
+interface AssetDetailsPageProps {
+  /** The assignment section (history and assign/return actions), supplied by the application. */
+  renderAssignmentSection?: AssetAssignmentSectionRenderer
+}
 
 /** /assets/:assetId */
-export function AssetDetailsPage() {
+export function AssetDetailsPage({ renderAssignmentSection }: AssetDetailsPageProps = {}) {
   const { assetId = '' } = useParams()
   const query = useAssetDetails(assetId)
   const permittedActions = useAssetActionPermissions()
@@ -32,7 +38,13 @@ export function AssetDetailsPage() {
       {!asset ? (
         <RecordLoadState query={query} recordLabel="asset" backPath={ROUTE_PATHS.assets} backLabel="Back to assets" />
       ) : (
-        <AssetDetailsContent asset={asset} permittedActions={permittedActions} action={action} setAction={setAction} />
+        <AssetDetailsContent
+          asset={asset}
+          permittedActions={permittedActions}
+          action={action}
+          setAction={setAction}
+          renderAssignmentSection={renderAssignmentSection}
+        />
       )}
     </PageContainer>
   )
@@ -43,7 +55,9 @@ function AssetDetailsContent({
   permittedActions,
   action,
   setAction,
+  renderAssignmentSection,
 }: {
+  renderAssignmentSection?: AssetAssignmentSectionRenderer
   asset: AssetDetails
   permittedActions: Record<AssetActionKind, boolean>
   action: AssetActionState
@@ -88,7 +102,7 @@ function AssetDetailsContent({
           </>
         }
       />
-      <AssetDetailsSections asset={asset} />
+      <AssetDetailsSections asset={asset} renderAssignmentSection={renderAssignmentSection} />
       <AssetActionDialogs action={action} onClose={() => setAction(null)} />
     </>
   )

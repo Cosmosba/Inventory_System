@@ -28,6 +28,17 @@ export const RECORD_PATHS = {
   department: (departmentId: string) => `${ROUTE_PATHS.departments}/${encodeURIComponent(departmentId)}`,
   location: (locationId: string) => `${ROUTE_PATHS.locations}/${encodeURIComponent(locationId)}`,
   employee: (employeeId: string) => `${ROUTE_PATHS.employees}/${encodeURIComponent(employeeId)}`,
+  assignment: (assignmentId: string) => `${ROUTE_PATHS.assignments}/${encodeURIComponent(assignmentId)}`,
+  stockItem: (stockItemId: string) => `${ROUTE_PATHS.stock}/${encodeURIComponent(stockItemId)}`,
+  purchase: (purchaseId: string) => `${ROUTE_PATHS.purchasing}/${encodeURIComponent(purchaseId)}`,
+  purchaseEdit: (purchaseId: string) => `${ROUTE_PATHS.purchasing}/${encodeURIComponent(purchaseId)}/edit`,
+  purchaseReceive: (purchaseId: string) => `${ROUTE_PATHS.purchasing}/${encodeURIComponent(purchaseId)}/receive`,
+} as const
+
+/** Pages inside a module that are not a single record's page. */
+export const MODULE_PAGE_PATHS = {
+  stockMovements: `${ROUTE_PATHS.stock}/movements`,
+  newPurchase: `${ROUTE_PATHS.purchasing}/new`,
 } as const
 
 /** A list path with filters in its query string, e.g. /employees?departmentId=<id>. Empty values are left out. */

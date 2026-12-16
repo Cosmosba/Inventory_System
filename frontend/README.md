@@ -13,9 +13,24 @@ Built so far:
   transfers).
 - **Stage 3, asset management:** the asset register (search, filters, sorting),
   asset details, registration, editing, and retiring or disposing of assets.
+- **Stage 4, assignments and returns:** the assignment list (status, employee, asset
+  and date filters; sorting by assignment date), assignment details, assigning an
+  available asset to an active employee, recording a return (with a confirmation
+  step), and each asset's complete assignment history on its page.
+- **Stage 5, dashboard:** inventory figures from `GET /api/reports/dashboard` (headline
+  figures, asset breakdowns by status, condition, category and department, and
+  assignment, maintenance, stock and purchasing summaries with an activity period),
+  plus permission-aware quick actions.
+- **Stage 6, stock and purchasing:** the stock register (search, category and
+  stock-level filters), stock item details with the item's ledger, the movement ledger
+  across all items, creating and editing items (with an optional opening balance),
+  issues, returns, adjustments and disposals; the purchase register (search, status,
+  vendor and date filters, sorting), creating and editing draft purchases (with a quick
+  "add vendor"), confirming and cancelling, and receiving deliveries in one or more
+  partial receipts into assets and stock.
 
-The other modules (assignments, stock and so on) are registered and reachable, but
-are shown as **Planned** until they are built. No placeholder data is shown.
+The other modules (maintenance, imports, reports, user accounts) are registered and
+reachable, but are shown as **Planned** until they are built. No placeholder data is shown.
 
 ## Requirements
 
@@ -121,6 +136,100 @@ strictly apart, in forms, request bodies, tables and details:
 Lifecycle rules the backend enforces are mirrored in `rules/assetLifecycleRules.ts`, so
 actions the backend would reject are not offered (it still checks every request).
 
+### Assignment feature
+
+`features/assignments` owns the assignment list and details pages, the assign and
+return dialogs, and the assignment section of the asset page. It depends on the assets
+feature (badges, labels, types); the assets feature does not depend on it. The asset
+details page instead accepts a `renderAssignmentSection(asset, fallback)` prop, which the
+app router fills with `AssetAssignmentSection`. That section shows the complete history
+(`GET /api/assignments/asset/:assetId`), with Assign and Return. A user without
+`assignments.view` gets the asset page's own recent history (the `fallback`).
+
+- Assets are always assigned to an **employee**. The department shown with an assignment
+  is the employee's department at that time, recorded by the backend. It is labelled
+  as such and is never presented as the recipient.
+- Assigning needs `assignments.assign` and `employees.view` (the employee picker), plus
+  `assets.view` when the asset is chosen in the dialog. The pickers offer only
+  Available assets and Active employees; the backend checks both again.
+- A return records the condition and optional notes, then asks for confirmation. The
+  backend sets the return time.
+- "Overdue" is derived on the client: an open assignment whose `expectedReturnDate` has
+  passed. There is no overdue filter.
+- Every assignment change refreshes assignments, assets and locations (also after an
+  error, since a conflict means the data shown is stale).
+
+### Dashboard feature
+
+`features/dashboard` shows one consolidated report, `GET /api/reports/dashboard`, which
+requires `reports.view`. It makes no other report requests.
+
+- Without `reports.view`, no report is requested: the page shows the user's account,
+  the modules they can open and the shortcuts they may use.
+- With it, every section of the report is shown, because the backend returns all of it
+  to holders of `reports.view` ("View all reports and analytics"). A figure links to a
+  list only when that module is built and the user may open it (the stock card links to
+  the low-stock list, the purchasing card to confirmed orders). Maintenance figures are
+  marked as coming from the reports, since that module is not built yet.
+- The period selector (`?period=30d|90d|year`) applies to the activity figures only
+  (assignments made and returned, maintenance reported, orders dated); current-state
+  figures ignore it, as the backend does.
+- The breakdowns are bar lists in one hue, each bar a share of all registered assets,
+  with the names and counts as text. No chart library is used.
+- The report is cached for a minute and lives under the `reports` query root. Asset,
+  assignment and organisation changes invalidate that root, so the dashboard is current
+  when the user returns to it. There is no polling; **Refresh** refetches on request.
+- A failed load shows an error with a retry, never zeros.
+
+### Stock feature
+
+`features/stock` covers consumable items counted by quantity (`/api/stock`).
+
+- **Balances change only through movements.** The item form never sends
+  `currentQuantity` and never sends the SKU on update (the backend does not accept
+  either). A new item starts at 0; an opening balance entered on the create form is
+  recorded afterwards as a positive adjustment (`POST /api/stock/:id/adjust`, reference
+  "Opening balance"), and only for users with `stock.adjust`. If that second request
+  fails, the user is told the item exists without the balance.
+- Movements: issue (`stock.issue`), return (`stock.return`), adjust with a signed
+  quantity and dispose (both `stock.adjust`). Adjustments and disposals have a review
+  step; every movement dialog shows the balance after the change and blocks a second
+  submission while one is in flight.
+- The form stops an issue, disposal or negative adjustment that would take the shown
+  balance below zero. The backend makes the final decision; its "Insufficient stock"
+  conflict is shown in the dialog, and the item and ledger are reloaded after every
+  attempt, successful or not.
+- Stock level: **Out of stock** at 0, **Low stock** when a minimum is set and the balance
+  is at or below it, otherwise **In stock**: the same rule as the backend's
+  `lowStock` filter.
+- The ledger (`/stock/movements`, and on each item's page) filters by item, movement
+  type, employee and dates, newest or oldest first. Entries cannot be edited.
+- Any stock change invalidates the `stock` and `reports` query roots.
+
+### Purchasing feature
+
+`features/purchasing` covers purchase orders (`/api/purchases`) and the vendors they
+are placed with (`/api/vendors`).
+
+- **Lifecycle:** Draft → Confirmed → Received, or Cancelled. A draft can be edited in
+  full; a confirmed purchase only in its document reference and notes; received and
+  cancelled purchases are read-only. Cancelling is offered only while nothing has been
+  received. The actions offered follow the status and the user's permissions
+  (`purchases.create`, `purchases.update`, `purchases.receive`).
+- **Lines** are either an asset line (a serialized asset category) or a stock line (a
+  stock item). Totals are computed in cents and shown for review; the backend computes
+  the stored totals.
+- **Receiving** (`POST /api/purchases/:id/receive`) records what arrived for one or more
+  lines; the rest stays outstanding and can be received later. Asset lines may carry one
+  serial number per unit (blank lines are not sent). The page has a review step and sends
+  exactly one request per confirmation. Afterwards the purchase, stock, asset and report
+  query roots are refreshed.
+- Each asset unit received becomes an asset with a generated tag, status Available,
+  condition New and the line's unit cost; each stock line adds a "Purchase receipt"
+  movement. The purchase page lists every receipt.
+- A vendor can be added from the purchase form (`vendors.create`); there is no vendor
+  management screen.
+
 ### Conventions
 
 - File names say what the file contains: `authApi.ts`, `useLogin.ts`, `permissionChecks.ts`,
@@ -143,7 +252,7 @@ actions the backend would reject are not offered (it still checks every request)
   Typing in `TableSearchInput` is debounced (300 ms). `PaginatedDataTable` renders the
   loading, error, empty and past-the-last-page states.
 - **Pickers** for related records (`DepartmentCombobox`, `LocationCombobox`,
-  `EmployeeCombobox`, `AssetCategoryCombobox`) search the backend while open and always store the record's
+  `EmployeeCombobox`, `AssetCategoryCombobox`, `StockItemCombobox`, the vendor pickers) search the backend while open and always store the record's
   internal id, never its name or an optional number.
 - **Forms** use React Hook Form with a Zod schema that mirrors the backend's validation.
   Server validation errors (`errors` by field) are shown on the matching fields; other
@@ -231,11 +340,38 @@ These are current backend capabilities, reflected as-is in the interface:
   held in the asset name.
 - The asset list has no condition filter (condition can be sorted on), and no filter
   by assigned employee.
-- Asset details include only the five most recent completed assignments.
-- Assignment and return (`/api/assignments`) belong to the Assignments module. While an
-  asset is assigned, its department and location are those of the assignment, so the
-  asset form shows them read-only.
+- Asset details include only the five most recent completed assignments; the asset page
+  loads the complete history from `/api/assignments/asset/:assetId` (not paginated).
+- While an asset is assigned, its department and location are those of the assignment,
+  so the asset form shows them read-only.
+- Assignments are made to employees only; there is no assignment to a department.
+- The assignment list has no text search and sorts by assignment date only. Its filters
+  are status (active or returned), employee, asset and a range of assignment dates.
+- The return date cannot be entered: the backend records the time of the request.
+- Assignments cannot be edited, cancelled or deleted once recorded.
+- The dashboard report has no overdue-assignment count, no assets-by-location breakdown
+  and no recent activity; there is no audit-log endpoint. These are not shown.
+- Report date filters are UTC days; the period ends on the user's local date.
+- Average maintenance resolution is measured in whole days (dates without times).
+- All report sections need only `reports.view`, whatever the user's module permissions.
 - The backend records no currency for purchase costs; amounts are shown without one.
+- Stock items cannot be created with a quantity; the opening balance is a separate
+  adjustment, so it needs `stock.adjust` and can fail on its own.
+- The stock list has no sorting (ordered by name). Disposal uses the `stock.adjust`
+  permission; there is no separate disposal permission.
+- Returns are not matched against earlier issues, and an issue does not check the
+  employee's status. The interface offers only active employees for issues.
+- Ledger entries do not say which purchase or receipt they came from; a receipt's
+  movement is shown as "From a purchase receipt".
+- Stock and purchase date filters compare UTC days.
+- Assets record only their `purchaseItemId`: there is no filter of assets by purchase or
+  receipt. The purchase page links to an asset register search instead.
+- A purchase can be saved with an asset category that has no tag prefix; the backend
+  rejects it only when the line is received. The purchase page warns about such lines.
+- A serial number that already exists makes the receipt fail with a general server
+  error (500), not a conflict naming the serial number; the receive page shows the
+  general error and the entered lines stay in place for correction.
+- Vendors can be listed and created only; vendor editing and deactivation are not used.
 
 ## Testing
 

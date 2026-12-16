@@ -20,13 +20,35 @@ export const ORGANISATION_QUERY_ROOTS = {
 } as const
 
 /**
- * Root keys of other records that display organisation data (an asset shows
- * its department, location and assigned employee). They are refreshed with
- * the organisation data so a renamed department, for example, is not shown
- * under its old name.
+ * Root keys of other records that display organisation data (an asset or an
+ * assignment shows its department, location and employee; the dashboard's
+ * reports group assets by department). They are refreshed with the
+ * organisation data so a renamed department, for example, is not shown under
+ * its old name.
+ *
+ * `stock` holds stock items and their movement ledger (a movement shows the
+ * employee or department stock was issued to).
+ *
+ * `reports` holds the dashboard's report data. Asset, assignment, stock and
+ * purchase changes invalidate it too, so the dashboard is current when the
+ * user returns to it.
  */
 export const ORGANISATION_DEPENDENT_QUERY_ROOTS = {
   assets: ['assets'],
+  assignments: ['assignments'],
+  stock: ['stock'],
+  reports: ['reports'],
+} as const
+
+/**
+ * Root keys of the procurement data. They live here, beside the other roots,
+ * because the stock and purchasing features refresh each other's data: a
+ * purchase line shows its stock item, and receiving a purchase changes stock
+ * quantities. `vendors` holds the vendor pickers' options.
+ */
+export const PROCUREMENT_QUERY_ROOTS = {
+  purchases: ['purchases'],
+  vendors: ['vendors'],
 } as const
 
 export function invalidateOrganisationData(queryClient: QueryClient): Promise<void> {
