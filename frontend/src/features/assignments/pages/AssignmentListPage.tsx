@@ -6,6 +6,7 @@ import { PageContainer } from '@/components/layout/PageContainer'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { Button } from '@/components/ui/button'
 import { RECORD_PATHS } from '@/config/routePaths'
+import { AssetFilterCombobox } from '@/features/assets'
 import { EmployeeFilterCombobox } from '@/features/organisation-lookups'
 import { useListQueryState } from '@/hooks/useListQueryState'
 import { useListSortState, type ListSort } from '@/hooks/useListSortState'
@@ -13,7 +14,6 @@ import { PAGE_SIZE_DEFAULT } from '@/lib/api/apiResponse.types'
 import { isRealCalendarDate } from '@/lib/forms/calendarDateValidation'
 import { AssignAssetDialog } from '../components/AssignAssetDialog'
 import { AssignmentReturnDialogHost } from '../components/AssignmentActionDialogs'
-import { AssignmentAssetFilterCombobox } from '../components/AssignmentAssetCombobox'
 import {
   AssignmentDateRangeFilter,
   AssignmentSortSelect,
@@ -114,7 +114,7 @@ export function AssignmentListPage() {
               />
             ) : null}
             {permissions.viewAssets ? (
-              <AssignmentAssetFilterCombobox
+              <AssetFilterCombobox
                 value={listState.filters.assetId}
                 onChange={(assetId) => listState.setFilter('assetId', assetId)}
                 className="sm:w-56"

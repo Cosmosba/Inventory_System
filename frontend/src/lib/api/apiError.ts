@@ -23,13 +23,30 @@ export class ApiError extends Error {
   readonly status: number
   readonly code: string | undefined
   readonly fieldErrors: FieldErrors | undefined
+  /**
+   * The failure envelope's `data`, when the backend sends one with an error
+   * (e.g. the validation preview of a 422 HEADER_ERROR, or the row count of an
+   * over-limit export). Unvalidated: callers check its shape before use.
+   */
+  readonly data: unknown
+  /** Seconds from a `Retry-After` header (e.g. a busy export, 503). */
+  readonly retryAfterSeconds: number | undefined
 
-  constructor(options: { status: number; message: string; code?: string; fieldErrors?: FieldErrors }) {
+  constructor(options: {
+    status: number
+    message: string
+    code?: string
+    fieldErrors?: FieldErrors
+    data?: unknown
+    retryAfterSeconds?: number
+  }) {
     super(options.message)
     this.name = 'ApiError'
     this.status = options.status
     this.code = options.code
     this.fieldErrors = options.fieldErrors
+    this.data = options.data
+    this.retryAfterSeconds = options.retryAfterSeconds
   }
 
   get isUnauthenticated(): boolean {

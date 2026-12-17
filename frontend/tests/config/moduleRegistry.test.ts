@@ -39,16 +39,19 @@ describe('module registry', () => {
     expect(open).toEqual(['dashboard'])
   })
 
-  it('the dashboard, inventory, organisation and purchasing modules are available in this release', () => {
+  it('every module except user accounts is available in this release', () => {
     expect(ALL_MODULES.filter((entry) => entry.status === 'available').map((entry) => entry.id)).toEqual([
       'dashboard',
       'assets',
       'assignments',
       'stock',
+      'maintenance',
       'employees',
       'departments',
       'locations',
       'purchasing',
+      'imports',
+      'reports',
     ])
   })
 
@@ -58,6 +61,7 @@ describe('module registry', () => {
     expect(requirementOf('assignments')).toEqual({ kind: 'all', permissions: ['assignments.view'] })
     expect(requirementOf('stock')).toEqual({ kind: 'all', permissions: ['stock.view'] })
     expect(requirementOf('purchasing')).toEqual({ kind: 'all', permissions: ['purchases.view'] })
+    expect(requirementOf('maintenance')).toEqual({ kind: 'all', permissions: ['maintenance.view'] })
     expect(requirementOf('departments')).toEqual({ kind: 'all', permissions: ['departments.view'] })
     expect(requirementOf('locations')).toEqual({ kind: 'all', permissions: ['locations.view'] })
     expect(requirementOf('employees')).toEqual({ kind: 'all', permissions: ['employees.view'] })

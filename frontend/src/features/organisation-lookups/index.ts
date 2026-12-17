@@ -17,6 +17,7 @@ export { DepartmentFilterCombobox } from './components/DepartmentFilterCombobox'
 export { EmployeeFilterCombobox } from './components/EmployeeFilterCombobox'
 export { LocationFilterCombobox } from './components/LocationFilterCombobox'
 export {
+  MAINTENANCE_QUERY_ROOT,
   ORGANISATION_DEPENDENT_QUERY_ROOTS,
   ORGANISATION_QUERY_ROOTS,
   PROCUREMENT_QUERY_ROOTS,

@@ -98,7 +98,10 @@ describe('dashboard figures (mocked API)', () => {
     expect(within(operations).getByText('On 5 order lines')).toBeTruthy()
     expect(within(operations).getByRole('table', { name: /Purchase orders dated all time/ })).toBeTruthy()
     expect(within(operations).queryByText(/The Stock module is not available/)).toBeNull()
-    expect(within(operations).getByText(/The Maintenance module is not available/)).toBeTruthy()
+    expect(within(operations).queryByText(/The Maintenance module is not available/)).toBeNull()
+    expect(within(operations).getByRole('link', { name: /^Reported/ }).getAttribute('href')).toBe('/maintenance?status=REPORTED')
+    expect(within(operations).getByRole('link', { name: /^In progress/ }).getAttribute('href')).toBe('/maintenance?status=IN_PROGRESS')
+    expect(within(operations).getByRole('link', { name: /View maintenance/ }).getAttribute('href')).toBe('/maintenance')
     expect(within(operations).queryByText(/The Purchasing module is not available/)).toBeNull()
     expect(within(operations).getByRole('link', { name: /Low stock items/ }).getAttribute('href')).toBe('/stock?lowStock=true')
     expect(within(operations).getByRole('link', { name: /View stock/ }).getAttribute('href')).toBe('/stock')
@@ -191,13 +194,18 @@ describe('dashboard permissions (mocked API)', () => {
     expect(within(actions).queryByRole('button')).toBeNull()
   })
 
-  it('shows figures without links or shortcuts to a user who may view reports only', async () => {
+  it('shows figures without module links to a user who may view reports only, with links to the reports', async () => {
     dashboardApi()
     renderDashboard(REPORTS_VIEWER_SESSION)
     expect((await kpi('Registered assets')).querySelector('a')).toBeNull()
     expect(within(screen.getByRole('list', { name: 'Assets by status' })).queryAllByRole('link')).toHaveLength(0)
     expect(screen.queryByRole('link', { name: /View assignments/ })).toBeNull()
-    expect(screen.queryByRole('region', { name: 'Quick actions' })).toBeNull()
+    // The dashboard needs reports.view, so the reports themselves are always reachable from it.
+    const actions = screen.getByRole('region', { name: 'Quick actions' })
+    expect(within(actions).getAllByRole('link').map((link) => link.textContent)).toEqual(['Reports'])
+    expect(within(actions).queryByRole('button')).toBeNull()
+    expect(screen.getByRole('link', { name: /Assignment report/ }).getAttribute('href')).toBe('/reports/assignments')
+    expect(screen.getByRole('link', { name: /Asset summary report/ }).getAttribute('href')).toBe('/reports/asset-summary')
   })
 
   it('gives IT staff the same dashboard by permission (no role checks)', async () => {
@@ -208,14 +216,19 @@ describe('dashboard permissions (mocked API)', () => {
       'Register asset',
       'Assign asset',
       'Add employee',
+      'Report maintenance',
     ])
     expect(within(actions).getAllByRole('link').map((link) => link.textContent)).toEqual([
+      'New import',
       'Asset register',
       'Active assignments',
       'Employees',
       'Stock',
+      'Maintenance',
       'Purchasing',
+      'Reports',
     ])
+    expect(within(actions).getByRole('link', { name: 'New import' }).getAttribute('href')).toBe('/imports/new')
     await screen.findByRole('heading', { name: 'Key figures' })
   })
 

@@ -1,10 +1,12 @@
 import type { LookupOption } from '@/components/forms/LookupCombobox'
 import { apiClient } from '@/lib/api/apiClient'
 import type { ApiSuccessResponse, PaginatedResult } from '@/lib/api/apiResponse.types'
+import type { AssetStatus } from '../types/asset.types'
 
 /**
- * Asset options for the assignment screens, from /api/assets (requires
- * assets.view). Only the fields a picker shows are read.
+ * Asset options for the asset pickers of other screens (assignments,
+ * maintenance), from /api/assets (requires assets.view). Only the fields a
+ * picker shows are read.
  */
 
 export const ASSET_LOOKUP_PAGE_SIZE = 25
@@ -34,18 +36,19 @@ export interface AssetLookupResult {
 }
 
 /**
- * GET /api/assets?search=… as options. With `availableOnly`, only assets with
- * the status Available are listed: the backend assigns no other.
+ * GET /api/assets?search=… as options. With `status`, only assets in that
+ * status are listed (the backend's `status` filter), e.g. Available assets,
+ * the only ones that can be assigned or sent for maintenance.
  */
 export async function searchAssetOptions(
   search: string,
-  availableOnly: boolean,
+  status: AssetStatus | null,
   signal?: AbortSignal,
 ): Promise<AssetLookupResult> {
   const response = await apiClient.get<ApiSuccessResponse<PaginatedResult<AssetLookupRecord>>>('/assets', {
     query: {
       search: search.trim(),
-      status: availableOnly ? 'AVAILABLE' : undefined,
+      status: status ?? undefined,
       sortBy: 'assetTag',
       sortOrder: 'asc',
       page: 1,

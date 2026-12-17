@@ -11,3 +11,10 @@ import type { AssetDetails } from './asset.types'
  * it cannot show more, e.g. without permission to view assignments.
  */
 export type AssetAssignmentSectionRenderer = (asset: AssetDetails, fallback: ReactNode) => ReactNode
+
+/**
+ * Renders the asset details page's maintenance section (the asset's
+ * maintenance history and the "report maintenance" action), provided by the
+ * application for the same reason: the maintenance feature builds on assets.
+ */
+export type AssetMaintenanceSectionRenderer = (asset: AssetDetails) => ReactNode

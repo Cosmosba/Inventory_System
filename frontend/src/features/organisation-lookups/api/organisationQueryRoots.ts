@@ -51,6 +51,13 @@ export const PROCUREMENT_QUERY_ROOTS = {
   vendors: ['vendors'],
 } as const
 
+/**
+ * Root key of the maintenance records. A record shows its asset's tag, name,
+ * status and condition, so asset changes refresh it; opening, resolving and
+ * cancelling maintenance change the asset, so they refresh the assets root.
+ */
+export const MAINTENANCE_QUERY_ROOT = ['maintenance'] as const
+
 export function invalidateOrganisationData(queryClient: QueryClient): Promise<void> {
   return Promise.all(
     [...Object.values(ORGANISATION_QUERY_ROOTS), ...Object.values(ORGANISATION_DEPENDENT_QUERY_ROOTS)].map((queryKey) =>

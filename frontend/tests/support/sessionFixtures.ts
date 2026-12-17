@@ -56,3 +56,15 @@ export const PURCHASE_VIEWER_SESSION = sessionWith(['VIEWER'], ['purchases.view'
 
 /** A hypothetical user who may view and receive purchases, but not create, edit, confirm or cancel them. */
 export const PURCHASE_RECEIVER_SESSION = sessionWith(['VIEWER'], ['purchases.view', 'purchases.receive'])
+
+/** A hypothetical user who may view maintenance records and nothing else. */
+export const MAINTENANCE_VIEWER_SESSION = sessionWith(['VIEWER'], ['maintenance.view'])
+
+/** A hypothetical user who may view and resolve or cancel maintenance, but not report, edit or start it. */
+export const MAINTENANCE_CLOSER_SESSION = sessionWith(['VIEWER'], ['maintenance.view', 'maintenance.close', 'assets.view'])
+
+/** A hypothetical user who may view import batches but not upload, validate or import. */
+export const IMPORT_VIEWER_SESSION = sessionWith(['VIEWER'], ['imports.view'])
+
+/** A hypothetical user who may view and export reports, and open no module. */
+export const REPORTS_EXPORTER_SESSION = sessionWith(['VIEWER'], ['reports.view', 'reports.export'])

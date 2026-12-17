@@ -9,7 +9,8 @@ export { AssetDetailsPage } from './pages/AssetDetailsPage'
 export { AssetConditionBadge, AssetStatusBadge } from './components/AssetStatusBadge'
 export { AssetTagValue } from './components/AssetTagValue'
 export { AssetFormDialog } from './components/AssetFormDialog'
-export { AssetCategoryCombobox } from './components/AssetCategoryCombobox'
+export { AssetCategoryCombobox, AssetCategoryFilterCombobox } from './components/AssetCategoryCombobox'
+export { AssetCombobox, AssetFilterCombobox } from './components/AssetLookupCombobox'
 export {
   ASSET_CONDITION_PRESENTATION,
   ASSET_STATUS_PRESENTATION,
@@ -17,4 +18,4 @@ export {
   getAssetStatusLabel,
 } from './formatting/assetStatusPresentation'
 export { ASSET_CONDITIONS, ASSET_STATUSES, type AssetCondition, type AssetDetails, type AssetStatus } from './types/asset.types'
-export type { AssetAssignmentSectionRenderer } from './types/assetDetailsExtension.types'
+export type { AssetAssignmentSectionRenderer, AssetMaintenanceSectionRenderer } from './types/assetDetailsExtension.types'

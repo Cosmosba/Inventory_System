@@ -84,7 +84,7 @@ export function DashboardPage() {
             canOpenAssets={canOpenModule('assets')}
             canOpenAssignments={canOpenModule('assignments')}
           />
-          <DashboardAssetSection assets={metrics.assets} canOpenAssets={canOpenModule('assets')} />
+          <DashboardAssetSection assets={metrics.assets} canOpenAssets={canOpenModule('assets')} canOpenReports={canOpenModule('reports')} />
           <DashboardOperationsSection
             metrics={metrics}
             period={period}

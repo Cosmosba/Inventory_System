@@ -3,7 +3,7 @@ import { ArrowRight } from 'lucide-react'
 import { Link } from 'react-router'
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card'
 import type { ModuleId } from '@/config/moduleRegistry'
-import { ROUTE_PATHS, buildFilteredListPath } from '@/config/routePaths'
+import { MODULE_PAGE_PATHS, ROUTE_PATHS, buildFilteredListPath } from '@/config/routePaths'
 import {
   MAINTENANCE_STATUS_LABELS,
   PURCHASE_STATUS_LABELS,
@@ -90,6 +90,9 @@ export function DashboardOperationsSection({ metrics, period, onPeriodChange, ca
   const periodLabel = DASHBOARD_PERIOD_LABELS[period].toLowerCase()
   const inPeriod = period === 'all' ? 'all time' : periodLabel
   const technicians = [...maintenance.workload.byTechnician].sort((a, b) => b.openCount - a.openCount)
+  // The matching report, where its figures can be filtered by any dates and exported.
+  const reportLink = (reportId: string, label: string): FooterLink | null =>
+    canOpenModule('reports') ? { label, to: MODULE_PAGE_PATHS.report(reportId) } : null
 
   return (
     <section aria-labelledby="dashboard-operations-heading" className="space-y-3">
@@ -111,7 +114,10 @@ export function DashboardOperationsSection({ metrics, period, onPeriodChange, ca
             description={`Assets assigned and returned (${inPeriod}).`}
             footer={
               <ModuleLinksFooter
-                links={[canOpenModule('assignments') ? { label: 'View assignments', to: ROUTE_PATHS.assignments } : null]}
+                links={[
+                  canOpenModule('assignments') ? { label: 'View assignments', to: ROUTE_PATHS.assignments } : null,
+                  reportLink('assignments', 'Assignment report'),
+                ]}
               />
             }
           >
@@ -131,14 +137,15 @@ export function DashboardOperationsSection({ metrics, period, onPeriodChange, ca
                 <PlannedModuleNote moduleId="stock" label="Stock" />
               ) : (
                 <ModuleLinksFooter
-                  links={
-                    canOpenModule('stock')
+                  links={[
+                    ...(canOpenModule('stock')
                       ? [
                           { label: 'Low stock items', to: buildFilteredListPath(ROUTE_PATHS.stock, { lowStock: 'true' }) },
                           { label: 'View stock', to: ROUTE_PATHS.stock },
                         ]
-                      : []
-                  }
+                      : []),
+                    reportLink('stock-summary', 'Stock report'),
+                  ]}
                 />
               )
             }
@@ -162,7 +169,30 @@ export function DashboardOperationsSection({ metrics, period, onPeriodChange, ca
           <OperationsCard
             title="Maintenance"
             description="Open work now, and records reported in the period."
-            footer={<PlannedModuleNote moduleId="maintenance" label="Maintenance" />}
+            footer={
+              isPlannedModule('maintenance') ? (
+                <PlannedModuleNote moduleId="maintenance" label="Maintenance" />
+              ) : (
+                <ModuleLinksFooter
+                  links={[
+                    ...(canOpenModule('maintenance')
+                      ? [
+                          {
+                            label: 'Reported',
+                            to: buildFilteredListPath(ROUTE_PATHS.maintenance, { status: 'REPORTED' }),
+                          },
+                          {
+                            label: 'In progress',
+                            to: buildFilteredListPath(ROUTE_PATHS.maintenance, { status: 'IN_PROGRESS' }),
+                          },
+                          { label: 'View maintenance', to: ROUTE_PATHS.maintenance },
+                        ]
+                      : []),
+                    reportLink('maintenance-summary', 'Maintenance report'),
+                  ]}
+                />
+              )
+            }
           >
             <DashboardFigureList
               figures={[
@@ -221,8 +251,8 @@ export function DashboardOperationsSection({ metrics, period, onPeriodChange, ca
                 <PlannedModuleNote moduleId="purchasing" label="Purchasing" />
               ) : (
                 <ModuleLinksFooter
-                  links={
-                    canOpenModule('purchasing')
+                  links={[
+                    ...(canOpenModule('purchasing')
                       ? [
                           {
                             label: 'Confirmed orders',
@@ -230,8 +260,9 @@ export function DashboardOperationsSection({ metrics, period, onPeriodChange, ca
                           },
                           { label: 'View purchases', to: ROUTE_PATHS.purchasing },
                         ]
-                      : []
-                  }
+                      : []),
+                    reportLink('purchases-summary', 'Purchase report'),
+                  ]}
                 />
               )
             }

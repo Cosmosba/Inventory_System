@@ -2,19 +2,24 @@ import { useState } from 'react'
 import { LookupCombobox } from '@/components/forms/LookupCombobox'
 import type { OrganisationLookupComboboxProps } from '@/features/organisation-lookups'
 import { useDebouncedValue } from '@/hooks/useDebouncedValue'
-import { useAssignmentAssetLookup, useAssignmentAssetOption } from '../hooks/useAssignmentAssetLookup'
+import { useAssetLookup, useAssetOption } from '../hooks/useAssetLookup'
+import type { AssetStatus } from '../types/asset.types'
 
 type AssetComboboxProps = OrganisationLookupComboboxProps & {
-  /** Offer only assets that can be assigned (status Available). */
-  availableOnly: boolean
+  /**
+   * Offer only assets in this status, e.g. 'AVAILABLE' where the backend
+   * accepts no other (assigning, sending for maintenance). Omit for any asset.
+   */
+  status?: AssetStatus
 }
 
 /** Picks an asset by internal id; searches tag, name, serial number, manufacturer and model on the backend. */
-export function AssignmentAssetCombobox({ availableOnly, placeholder, ...props }: AssetComboboxProps) {
+export function AssetCombobox({ status, placeholder, ...props }: AssetComboboxProps) {
   const [isOpen, setIsOpen] = useState(false)
   const [search, setSearch] = useState('')
   const debouncedSearch = useDebouncedValue(search)
-  const lookup = useAssignmentAssetLookup(debouncedSearch, availableOnly, isOpen)
+  const lookup = useAssetLookup(debouncedSearch, status ?? null, isOpen)
+  const availableOnly = status === 'AVAILABLE'
 
   return (
     <LookupCombobox
@@ -33,7 +38,7 @@ export function AssignmentAssetCombobox({ availableOnly, placeholder, ...props }
   )
 }
 
-interface AssignmentAssetFilterProps {
+interface AssetFilterComboboxProps {
   /** The filtered asset's id from the URL; '' for all assets. */
   value: string
   onChange: (assetId: string) => void
@@ -41,11 +46,10 @@ interface AssignmentAssetFilterProps {
 }
 
 /** List filter by asset (any status); the asset is labelled by id so a filter from a link is shown too. */
-export function AssignmentAssetFilterCombobox({ value, onChange, className }: AssignmentAssetFilterProps) {
-  const selected = useAssignmentAssetOption(value)
+export function AssetFilterCombobox({ value, onChange, className }: AssetFilterComboboxProps) {
+  const selected = useAssetOption(value)
   return (
-    <AssignmentAssetCombobox
-      availableOnly={false}
+    <AssetCombobox
       value={value}
       onSelect={(option) => onChange(option?.value ?? '')}
       selectedOption={selected.data ?? null}

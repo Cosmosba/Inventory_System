@@ -11,7 +11,7 @@ import { ASSET_STATUS_PRESENTATION } from '../formatting/assetStatusPresentation
 import { formatAssigneeName, formatPurchaseCost, getWarrantyState } from '../formatting/assetValueFormatting'
 import { getLifecycleBlockReason } from '../rules/assetLifecycleRules'
 import type { AssetDetails } from '../types/asset.types'
-import type { AssetAssignmentSectionRenderer } from '../types/assetDetailsExtension.types'
+import type { AssetAssignmentSectionRenderer, AssetMaintenanceSectionRenderer } from '../types/assetDetailsExtension.types'
 import { AssetAssignmentHistory } from './AssetAssignmentHistory'
 import { AssetConditionBadge, AssetStatusBadge } from './AssetStatusBadge'
 import { AssetTagValue } from './AssetTagValue'
@@ -20,9 +20,10 @@ import { AssetTagValue } from './AssetTagValue'
 interface AssetDetailsSectionsProps {
   asset: AssetDetails
   renderAssignmentSection?: AssetAssignmentSectionRenderer
+  renderMaintenanceSection?: AssetMaintenanceSectionRenderer
 }
 
-export function AssetDetailsSections({ asset, renderAssignmentSection }: AssetDetailsSectionsProps) {
+export function AssetDetailsSections({ asset, renderAssignmentSection, renderMaintenanceSection }: AssetDetailsSectionsProps) {
   const { can } = usePermissions()
 
   /** A related record's name, linked to its page when the user may open it. */
@@ -125,6 +126,7 @@ export function AssetDetailsSections({ asset, renderAssignmentSection }: AssetDe
           </CardContent>
         </Card>
         {renderAssignmentSection ? renderAssignmentSection(asset, recentHistory) : recentHistory}
+        {renderMaintenanceSection ? renderMaintenanceSection(asset) : null}
       </div>
       <div className="flex flex-col gap-6">
         <Card>

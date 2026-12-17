@@ -20,6 +20,8 @@ export interface ApiFailureResponse {
   message: string
   code?: string
   errors?: Record<string, string[]>
+  /** Extra detail some failures carry (see ApiError.data). */
+  data?: unknown
 }
 
 /** `data` of every paginated list endpoint. */

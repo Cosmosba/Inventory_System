@@ -28,9 +28,17 @@ Built so far:
   vendor and date filters, sorting), creating and editing draft purchases (with a quick
   "add vendor"), confirming and cancelling, and receiving deliveries in one or more
   partial receipts into assets and stock.
+- **Stage 7, maintenance:** the maintenance register (search, status and asset filters,
+  sorting), maintenance record pages, reporting maintenance for an available asset,
+  editing open records, starting work, resolving (with the asset's condition) and
+  cancelling, and each asset's maintenance history on its page.
+- **Stage 8, imports and reports:** the import register, uploading Excel workbooks
+  (template download, validation review, confirmed import, reset and resume of
+  interrupted imports, row results and failed-row CSV), the report catalogue, sixteen
+  report pages with their filters, and CSV/Excel exports.
 
-The other modules (maintenance, imports, reports, user accounts) are registered and
-reachable, but are shown as **Planned** until they are built. No placeholder data is shown.
+User accounts is registered and reachable, but shown as **Planned** until it is built.
+No placeholder data is shown.
 
 ## Requirements
 
@@ -169,8 +177,8 @@ requires `reports.view`. It makes no other report requests.
 - With it, every section of the report is shown, because the backend returns all of it
   to holders of `reports.view` ("View all reports and analytics"). A figure links to a
   list only when that module is built and the user may open it (the stock card links to
-  the low-stock list, the purchasing card to confirmed orders). Maintenance figures are
-  marked as coming from the reports, since that module is not built yet.
+  the low-stock list, the purchasing card to confirmed orders, the maintenance card to
+  reported and in-progress records).
 - The period selector (`?period=30d|90d|year`) applies to the activity figures only
   (assignments made and returned, maintenance reported, orders dated); current-state
   figures ignore it, as the backend does.
@@ -230,6 +238,40 @@ are placed with (`/api/vendors`).
 - A vendor can be added from the purchase form (`vendors.create`); there is no vendor
   management screen.
 
+### Maintenance feature
+
+`features/maintenance` covers maintenance records (`/api/maintenance`).
+
+- **Workflow:** Reported → In progress → Resolved, or Cancelled while open. Opening a
+  record makes the asset Under maintenance; resolving and cancelling make it Available
+  again (resolving can also set its condition). Closed records cannot be changed or
+  reopened. The asset's status is changed only by these maintenance endpoints, never by
+  an asset update.
+- **Eligibility:** only Available assets can be sent for maintenance, so the asset picker
+  lists Available assets only, and the asset page offers "Report maintenance" only for an
+  Available asset (with the reason otherwise). The backend still decides; its 409 is
+  shown on the asset field.
+- **Permissions:** `maintenance.view` (register, records, asset history),
+  `maintenance.create` (report; picking the asset also needs `assets.view`),
+  `maintenance.update` (edit, start work) and `maintenance.close` (resolve, cancel).
+  Choosing the responsible user needs `users.view`, because the only user list is
+  `GET /api/users`; without it the field is not offered and is never sent.
+- **What is recorded:** the problem (fixed once reported), the reported date (not in the
+  future), the work performed, the repair cost (no currency; at most 99,999,999.99),
+  the technician (free text), the responsible user and notes. The started and resolved
+  dates are set by the backend. There is no maintenance type, expected completion date
+  or service-provider link.
+- **Changes are minimal:** edits, resolutions and cancellations start from the record's
+  current values and send only what changed, because the backend replaces any field it
+  receives (notes are not appended).
+- **Actual results:** the resolve and cancel responses describe the asset before the
+  change, so the record is read again afterwards and the page and message show the
+  asset's real status and condition.
+- Every maintenance change refreshes the maintenance, asset and report data. Asset
+  changes refresh the maintenance data, which shows the asset's name and condition.
+- The asset picker (`AssetCombobox`) belongs to the assets feature and is shared with
+  the assignments feature.
+
 ### Conventions
 
 - File names say what the file contains: `authApi.ts`, `useLogin.ts`, `permissionChecks.ts`,
@@ -252,7 +294,7 @@ are placed with (`/api/vendors`).
   Typing in `TableSearchInput` is debounced (300 ms). `PaginatedDataTable` renders the
   loading, error, empty and past-the-last-page states.
 - **Pickers** for related records (`DepartmentCombobox`, `LocationCombobox`,
-  `EmployeeCombobox`, `AssetCategoryCombobox`, `StockItemCombobox`, the vendor pickers) search the backend while open and always store the record's
+  `EmployeeCombobox`, `AssetCombobox`, `AssetCategoryCombobox`, `StockItemCombobox`, the vendor pickers) search the backend while open and always store the record's
   internal id, never its name or an optional number.
 - **Forms** use React Hook Form with a Zod schema that mirrors the backend's validation.
   Server validation errors (`errors` by field) are shown on the matching fields; other
@@ -320,6 +362,61 @@ are placed with (`/api/vendors`).
   avoid one-off colours and use the token classes (`bg-primary`, `text-muted-foreground`, `bg-canvas`).
 - Toasts: `toast()` from `sonner`. Confirmation of destructive actions: `ConfirmationDialog`.
 
+### Imports feature
+
+`features/imports` covers `/api/imports`: `/imports` (register), `/imports/new` (upload)
+and `/imports/:batchId` (one batch).
+
+- **Types:** serialized assets, stock items, employees, departments, locations, asset
+  categories and vendors. Each upload page shows the template's columns and downloads the
+  backend's own template (`GET /imports/template/:category`).
+- **Upload:** `.xlsx` only, 100 bytes to 10 MB, at most 1,000 data rows. The size and
+  extension are checked before sending; the backend checks again, and its refusal (413,
+  415, 422 with its code) is shown on the file field. A second press of the button sends
+  nothing. Uploading stores a PENDING batch and nothing is imported.
+- **Validation:** the page checks the rows straight after uploading (`POST …/validate`)
+  and shows the counts, column problems and every row's errors and warnings, with the
+  values exactly as uploaded. Rows cannot be corrected: a corrected workbook is uploaded
+  as a new batch. Validation results are not stored by the backend; they last for the
+  browser session ("Check again" repeats it).
+- **Import:** offered for a PENDING batch only after a validation on this page has
+  passed, because the backend does not require one. It always asks for confirmation.
+  The request runs until the import ends, is never repeated automatically, and a lost
+  answer is reported as "could not be confirmed": the batch is read again and nothing is
+  offered until its status is known.
+- **Recovery:** a FAILED batch with attempts left (3 in all) can be reset ("Reset failed
+  rows for retry") and then imported again; an IN_PROGRESS batch whose lease has expired
+  can be resumed. Completed batches are final. No batch can be edited, cancelled or
+  deleted: every batch stays in the history.
+- **Permissions:** `imports.view` (register, batches, rows, templates, error CSV) and
+  `imports.execute` (upload, validate, import, reset, resume).
+
+### Reports feature
+
+`features/reports` covers `/api/reports`: `/reports` (catalogue) and `/reports/:reportId`.
+
+- **Reports:** the catalogue (`reports/catalogue/reportCatalogue.ts`) lists every
+  report the backend offers: asset summary, assets by category, department and location,
+  expiring warranties, asset value, asset lifecycle, assignment activity, maintenance
+  summary and workload, stock summary and movements, purchase summary, outstanding
+  purchases and purchases by vendor, plus the asset inventory, which is an export only.
+  Each page states what the figures cover (from the backend's own definitions).
+- **Filters:** only those the endpoint accepts, kept in the URL under the backend's
+  parameter names. Values the backend would refuse are ignored. A filter whose options
+  need another permission (for example the vendor picker needs `vendors.view`) is not
+  offered, and its URL value is not sent.
+- **Exports:** `GET /api/reports/exports/:type?format=csv|xlsx` with the report's
+  filters. One export at a time; the file keeps the backend's name (`Content-Disposition`),
+  or the report name when none is given; the temporary object URL is released. Refusals
+  are explained and never retried automatically: too many rows (400
+  `EXPORT_LIMIT_EXCEEDED`: 50,000 for CSV, 20,000 for Excel; nothing is cut short), a busy
+  server (503 `EXPORT_CONCURRENCY_LIMIT`, with its Retry-After), no permission (403),
+  rejected filters (400) and a download cut off part-way (no file is saved).
+- **Permissions:** `reports.view` for the pages, `reports.export` for the files. Figures
+  link to filtered module lists only when the user may open that module.
+- The dashboard links each section to its report, and offers "New import" to users
+  with `imports.execute`. Its figures are unchanged.
+
 ## Known backend limitations
 
 These are current backend capabilities, reflected as-is in the interface:
@@ -372,6 +469,30 @@ These are current backend capabilities, reflected as-is in the interface:
   error (500), not a conflict naming the serial number; the receive page shows the
   general error and the entered lines stay in place for correction.
 - Vendors can be listed and created only; vendor editing and deactivation are not used.
+- Maintenance records have no type, expected completion date or service-provider (vendor)
+  link; the technician is free text.
+- The maintenance status filter takes one status: there is no "open" (Reported or In
+  progress) filter, and no date filter. Sorting by started or resolved date, newest
+  first, lists records without that date first.
+- The responsible user can be chosen only by users with `users.view` (administrators);
+  IT staff can see who is responsible but not change it.
+- The problem description and reported date cannot be corrected after reporting.
+- The started and resolved dates are the server's UTC date, not the user's local date.
+- Executing an import does not require a passing validation; rows never validated lose
+  their category, department and location links. The interface therefore requires one.
+- Validation results are not stored, and abandoned PENDING batches cannot be cancelled or
+  deleted. Batches that completed with errors cannot be retried: their failed rows are
+  uploaded again as a new batch. Imports only create records; they never update them.
+- Import batch responses include the execution lease token; the interface ignores it.
+- The import register's upload-date filter compares timestamps; the interface sends the
+  start and end of the chosen local days.
+- Export limits are answered with 400 (not 413) and a busy export server with 503 (not
+  429). Export file names use the UTC date.
+- Outstanding purchases accept but ignore dates, so the page offers none. Purchases by
+  vendor count every status, drafts and cancelled orders included. The asset value
+  includes retired and disposed assets.
+- Exports need only `reports.export`, whatever the user's module permissions. The asset
+  lifecycle has no export.
 
 ## Testing
 
@@ -380,6 +501,8 @@ These are current backend capabilities, reflected as-is in the interface:
 - Component tests replace `fetch` with `tests/support/apiFetchStub.ts`. They check the
   frontend against the documented API contract with **mocked** responses; they are not
   integration tests against the real backend.
+- The browser checks used during development (outside this repository) are likewise
+  run against a mocked `/api`; only their signed-out checks reach the real backend.
 
 ## Tooling notes
 

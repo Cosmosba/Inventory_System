@@ -17,15 +17,17 @@ import {
 } from '../hooks/useAssetActionPermissions'
 import { useAssetDetails } from '../hooks/useAssetDetails'
 import type { AssetDetails } from '../types/asset.types'
-import type { AssetAssignmentSectionRenderer } from '../types/assetDetailsExtension.types'
+import type { AssetAssignmentSectionRenderer, AssetMaintenanceSectionRenderer } from '../types/assetDetailsExtension.types'
 
 interface AssetDetailsPageProps {
   /** The assignment section (history and assign/return actions), supplied by the application. */
   renderAssignmentSection?: AssetAssignmentSectionRenderer
+  /** The maintenance section (history and "report maintenance"), supplied by the application. */
+  renderMaintenanceSection?: AssetMaintenanceSectionRenderer
 }
 
 /** /assets/:assetId */
-export function AssetDetailsPage({ renderAssignmentSection }: AssetDetailsPageProps = {}) {
+export function AssetDetailsPage({ renderAssignmentSection, renderMaintenanceSection }: AssetDetailsPageProps = {}) {
   const { assetId = '' } = useParams()
   const query = useAssetDetails(assetId)
   const permittedActions = useAssetActionPermissions()
@@ -44,6 +46,7 @@ export function AssetDetailsPage({ renderAssignmentSection }: AssetDetailsPagePr
           action={action}
           setAction={setAction}
           renderAssignmentSection={renderAssignmentSection}
+          renderMaintenanceSection={renderMaintenanceSection}
         />
       )}
     </PageContainer>
@@ -56,8 +59,10 @@ function AssetDetailsContent({
   action,
   setAction,
   renderAssignmentSection,
+  renderMaintenanceSection,
 }: {
   renderAssignmentSection?: AssetAssignmentSectionRenderer
+  renderMaintenanceSection?: AssetMaintenanceSectionRenderer
   asset: AssetDetails
   permittedActions: Record<AssetActionKind, boolean>
   action: AssetActionState
@@ -102,7 +107,11 @@ function AssetDetailsContent({
           </>
         }
       />
-      <AssetDetailsSections asset={asset} renderAssignmentSection={renderAssignmentSection} />
+      <AssetDetailsSections
+        asset={asset}
+        renderAssignmentSection={renderAssignmentSection}
+        renderMaintenanceSection={renderMaintenanceSection}
+      />
       <AssetActionDialogs action={action} onClose={() => setAction(null)} />
     </>
   )

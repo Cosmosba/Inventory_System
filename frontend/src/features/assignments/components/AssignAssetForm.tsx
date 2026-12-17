@@ -7,7 +7,7 @@ import { FormErrorAlert } from '@/components/forms/FormErrorAlert'
 import { FormTextField } from '@/components/forms/FormTextField'
 import { FormTextareaField } from '@/components/forms/FormTextareaField'
 import { FieldGroup } from '@/components/ui/field'
-import { AssetTagValue } from '@/features/assets'
+import { AssetCombobox, AssetTagValue } from '@/features/assets'
 import { usePermissions } from '@/features/auth'
 import { ActiveEmployeeCombobox, LocationCombobox } from '@/features/organisation-lookups'
 import { getErrorMessage, isApiError } from '@/lib/api/apiError'
@@ -20,7 +20,6 @@ import {
   getAssignAssetFormDefaults,
   type AssignAssetFormValues,
 } from '../schemas/assignAssetFormSchema'
-import { AssignmentAssetCombobox } from './AssignmentAssetCombobox'
 
 /** The asset being assigned when it is already known (e.g. from its details page). */
 export interface AssignableAsset {
@@ -92,8 +91,8 @@ export function AssignAssetForm({ asset, onSubmit, onCancel, isPending }: Assign
             label="Asset"
             description="Only available assets can be assigned."
             render={({ id, field, invalid, describedBy }) => (
-              <AssignmentAssetCombobox
-                availableOnly
+              <AssetCombobox
+                status="AVAILABLE"
                 id={id}
                 value={field.value}
                 onSelect={(option) => field.onChange(option?.value ?? '')}

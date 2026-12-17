@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react'
+import { ArrowRight } from 'lucide-react'
+import { Link } from 'react-router'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { ROUTE_PATHS, buildFilteredListPath } from '@/config/routePaths'
+import { MODULE_PAGE_PATHS, ROUTE_PATHS, buildFilteredListPath } from '@/config/routePaths'
 import { ASSET_CONDITIONS, ASSET_STATUSES, getAssetConditionLabel, getAssetStatusLabel } from '@/features/assets'
 import type { DashboardMetrics } from '../types/dashboard.types'
 import { DashboardDistributionList, type DistributionRow } from './DashboardDistributionList'
@@ -9,6 +11,8 @@ interface DashboardAssetSectionProps {
   assets: DashboardMetrics['assets']
   /** Rows link to the filtered asset register (needs assets.view). */
   canOpenAssets: boolean
+  /** Links to the asset reports (needs reports.view, which the dashboard itself requires). */
+  canOpenReports?: boolean
 }
 
 function assetListPath(filters: Record<string, string>): string {
@@ -34,7 +38,7 @@ function DistributionCard({ title, description, children }: { title: string; des
 }
 
 /** How the registered assets split by status, condition, category and department. */
-export function DashboardAssetSection({ assets, canOpenAssets }: DashboardAssetSectionProps) {
+export function DashboardAssetSection({ assets, canOpenAssets, canOpenReports = false }: DashboardAssetSectionProps) {
   const { total } = assets
   const shareNote = 'Bars show each share of all registered assets.'
 
@@ -70,9 +74,20 @@ export function DashboardAssetSection({ assets, canOpenAssets }: DashboardAssetS
 
   return (
     <section aria-labelledby="dashboard-assets-heading" className="space-y-3">
-      <h2 id="dashboard-assets-heading" className="text-base font-semibold">
-        Asset inventory
-      </h2>
+      <div className="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 id="dashboard-assets-heading" className="text-base font-semibold">
+          Asset inventory
+        </h2>
+        {canOpenReports ? (
+          <Link
+            to={MODULE_PAGE_PATHS.report('asset-summary')}
+            className="inline-flex items-center gap-1 text-sm font-medium text-primary hover:underline"
+          >
+            Asset summary report
+            <ArrowRight className="size-3.5" aria-hidden />
+          </Link>
+        ) : null}
+      </div>
       {total === 0 ? (
         <p className="rounded-xl border bg-card p-6 text-sm text-muted-foreground shadow-card">
           No assets are registered yet, so there is no breakdown to show.

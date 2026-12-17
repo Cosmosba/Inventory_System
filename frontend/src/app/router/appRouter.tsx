@@ -1,13 +1,19 @@
 import { createBrowserRouter, type RouteObject } from 'react-router'
 import { MODULE_SECTIONS, type ModuleId } from '@/config/moduleRegistry'
 import { ROUTE_PATHS } from '@/config/routePaths'
-import { AssetDetailsPage, AssetListPage, type AssetAssignmentSectionRenderer } from '@/features/assets'
+import {
+  AssetDetailsPage,
+  AssetListPage,
+  type AssetAssignmentSectionRenderer,
+  type AssetMaintenanceSectionRenderer,
+} from '@/features/assets'
 import { AssetAssignmentSection, AssignmentDetailsPage, AssignmentListPage } from '@/features/assignments'
 import { ChangePasswordPage, LoginPage } from '@/features/auth'
 import { DashboardPage } from '@/features/dashboard'
 import { DepartmentDetailsPage, DepartmentListPage } from '@/features/departments'
 import { EmployeeDetailsPage, EmployeeListPage } from '@/features/employees'
 import { LocationDetailsPage, LocationListPage } from '@/features/locations'
+import { AssetMaintenanceSection, MaintenanceDetailsPage, MaintenanceListPage } from '@/features/maintenance'
 import {
   EditPurchasePage,
   NewPurchasePage,
@@ -15,6 +21,8 @@ import {
   PurchaseListPage,
   ReceivePurchasePage,
 } from '@/features/purchasing'
+import { ImportBatchDetailsPage, ImportBatchListPage, NewImportPage } from '@/features/imports'
+import { ReportCatalogPage, ReportPage } from '@/features/reports'
 import { StockItemDetailsPage, StockListPage, StockMovementsPage } from '@/features/stock'
 import { AuthenticatedAppLayout } from '../layout/AuthenticatedAppLayout'
 import { ModuleNotYetAvailablePage } from '../pages/ModuleNotYetAvailablePage'
@@ -40,12 +48,20 @@ const renderAssetAssignmentSection: AssetAssignmentSectionRenderer = (asset, fal
   <AssetAssignmentSection asset={asset} fallback={fallback} />
 )
 
+/** The asset page also shows the asset's maintenance history and the "report maintenance" action. */
+const renderAssetMaintenanceSection: AssetMaintenanceSectionRenderer = (asset) => <AssetMaintenanceSection asset={asset} />
+
 const MODULE_ROUTES: Partial<Record<ModuleId, RouteObject[]>> = {
   assets: [
     { index: true, element: <AssetListPage /> },
     {
       path: ':assetId',
-      element: <AssetDetailsPage renderAssignmentSection={renderAssetAssignmentSection} />,
+      element: (
+        <AssetDetailsPage
+          renderAssignmentSection={renderAssetAssignmentSection}
+          renderMaintenanceSection={renderAssetMaintenanceSection}
+        />
+      ),
       handle: { title: 'Asset details' } satisfies AppRouteHandle,
     },
   ],
@@ -55,6 +71,14 @@ const MODULE_ROUTES: Partial<Record<ModuleId, RouteObject[]>> = {
       path: ':assignmentId',
       element: <AssignmentDetailsPage />,
       handle: { title: 'Assignment details' } satisfies AppRouteHandle,
+    },
+  ],
+  maintenance: [
+    { index: true, element: <MaintenanceListPage /> },
+    {
+      path: ':maintenanceId',
+      element: <MaintenanceDetailsPage />,
+      handle: { title: 'Maintenance record' } satisfies AppRouteHandle,
     },
   ],
   stock: [
@@ -115,6 +139,27 @@ const MODULE_ROUTES: Partial<Record<ModuleId, RouteObject[]>> = {
       path: ':locationId',
       element: <LocationDetailsPage />,
       handle: { title: 'Location details' } satisfies AppRouteHandle,
+    },
+  ],
+  imports: [
+    { index: true, element: <ImportBatchListPage /> },
+    {
+      path: 'new',
+      element: <NewImportPage />,
+      handle: { title: 'New import' } satisfies AppRouteHandle,
+    },
+    {
+      path: ':batchId',
+      element: <ImportBatchDetailsPage />,
+      handle: { title: 'Import batch' } satisfies AppRouteHandle,
+    },
+  ],
+  reports: [
+    { index: true, element: <ReportCatalogPage /> },
+    {
+      path: ':reportId',
+      element: <ReportPage />,
+      handle: { title: 'Report' } satisfies AppRouteHandle,
     },
   ],
 }
