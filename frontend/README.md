@@ -36,9 +36,13 @@ Built so far:
   (template download, validation review, confirmed import, reset and resume of
   interrupted imports, row results and failed-row CSV), the report catalogue, sixteen
   report pages with their filters, and CSV/Excel exports.
+- **Stage 9, administration:** the user account register (search, status filter),
+  account pages with their activity, creating an account for an existing active
+  employee, password resets with a one-time temporary password, and activating and
+  deactivating accounts; plus a final review of navigation and links across modules.
 
-User accounts is registered and reachable, but shown as **Planned** until it is built.
-No placeholder data is shown.
+Every module in the navigation is available. The "planned module" mechanism remains for
+future modules (see "Making a planned module available").
 
 ## Requirements
 
@@ -417,6 +421,42 @@ and `/imports/:batchId` (one batch).
 - The dashboard links each section to its report, and offers "New import" to users
   with `imports.execute`. Its figures are unchanged.
 
+### User accounts feature
+
+`features/users` covers `/api/users`: `/administration/users` (register),
+`/administration/users/new` (create) and `/administration/users/:userId` (one account).
+
+- **Register:** search (username, email, employee name), an Active/Deactivated filter
+  and pages of 20, newest first (the backend offers no sorting). Each account shows its
+  employee, role, status, whether it still has a temporary password, and its last sign-in.
+- **Account page:** account details, the employee it belongs to, its role, and its latest
+  activity (up to 20 audit entries). Actions appear only with their own permission:
+  "Reset password" (`users.reset_password`), "Deactivate account" (`users.deactivate`) and
+  "Activate account" (`users.activate`), each after a confirmation that explains what
+  happens. Your own account offers neither reset nor deactivation (both would sign you
+  out); it points to Change password instead.
+- **Creating an account** (`users.create` and `employees.view`): choose an existing,
+  active employee (employees are never created here), then the username, the email
+  (suggested from the employee record) and the role. The employee's record is checked
+  first: an employee who is not active, or already has an account, cannot be chosen and
+  the page links to their account. An employee page offers "Create user account" for an
+  active employee without one, and links an existing account to its page.
+- **Roles:** shown by name. IT Staff is the only role the backend lets an administrator
+  assign, so it is the only choice, and roles cannot be changed after creation (the
+  backend offers no endpoint for either). Access in the frontend is decided only by
+  permissions, never by role names.
+- **Temporary passwords** (create and reset) are shown once, from the backend's
+  successful response only, with a copy button and guidance on sharing them securely.
+  They are never written to browser storage, a URL, query data or the console. They live
+  only in the in-memory result of the request (`gcTime: 0`) while the screen shows them
+  and are discarded by "Done". Leaving the page asks first, and closing or reloading the
+  tab triggers the browser's warning. Escape does not close the password dialog.
+- **Uncertain results:** if a create or reset gets no definite answer (connection lost, a
+  gateway error, an unexpected server failure), it is not repeated automatically. For a
+  create, the page locks the form and offers "Check whether the account was created",
+  which reloads the employee's record: if the account exists, its password is lost and
+  the page links to the account to reset it; otherwise the form can be sent again.
+
 ## Known backend limitations
 
 These are current backend capabilities, reflected as-is in the interface:
@@ -493,6 +533,16 @@ These are current backend capabilities, reflected as-is in the interface:
   includes retired and disposed assets.
 - Exports need only `reports.export`, whatever the user's module permissions. The asset
   lifecycle has no export.
+- User account list and details do not include the employee's id or employee number, so
+  an account cannot link to its employee page (the employee page links to the account).
+- Roles cannot be changed after an account is created, only IT Staff can be assigned,
+  and there is no endpoint that lists roles (the choice mirrors the backend's constant).
+- The backend allows resetting or deactivating your own account; the interface does not
+  offer either. Activate and deactivate return only a message, so the account is reloaded.
+- Duplicate-account conflicts (409) have no error code; the interface matches their
+  messages to show them on the right field.
+- Account activity names the person who made a change only when it was you; the backend
+  sends other users' ids, not their names.
 
 ## Testing
 

@@ -32,12 +32,16 @@ export const ORGANISATION_QUERY_ROOTS = {
  * `reports` holds the dashboard's report data. Asset, assignment, stock and
  * purchase changes invalidate it too, so the dashboard is current when the
  * user returns to it.
+ *
+ * `userAccounts` holds the user account register and details, which show the
+ * employee's name, email and job title.
  */
 export const ORGANISATION_DEPENDENT_QUERY_ROOTS = {
   assets: ['assets'],
   assignments: ['assignments'],
   stock: ['stock'],
   reports: ['reports'],
+  userAccounts: ['users'],
 } as const
 
 /**

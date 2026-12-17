@@ -211,7 +211,7 @@ export const MODULE_SECTIONS: readonly ModuleSection[] = [
         path: ROUTE_PATHS.userAccounts,
         icon: UserCog,
         requirement: requiresPermission(PERMISSIONS.usersView),
-        status: 'planned',
+        status: 'available',
       },
     ],
   },

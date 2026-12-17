@@ -24,6 +24,7 @@ import {
 import { ImportBatchDetailsPage, ImportBatchListPage, NewImportPage } from '@/features/imports'
 import { ReportCatalogPage, ReportPage } from '@/features/reports'
 import { StockItemDetailsPage, StockListPage, StockMovementsPage } from '@/features/stock'
+import { NewUserAccountPage, UserAccountDetailsPage, UserAccountListPage } from '@/features/users'
 import { AuthenticatedAppLayout } from '../layout/AuthenticatedAppLayout'
 import { ModuleNotYetAvailablePage } from '../pages/ModuleNotYetAvailablePage'
 import { NotFoundPage } from '../pages/NotFoundPage'
@@ -160,6 +161,19 @@ const MODULE_ROUTES: Partial<Record<ModuleId, RouteObject[]>> = {
       path: ':reportId',
       element: <ReportPage />,
       handle: { title: 'Report' } satisfies AppRouteHandle,
+    },
+  ],
+  userAccounts: [
+    { index: true, element: <UserAccountListPage /> },
+    {
+      path: 'new',
+      element: <NewUserAccountPage />,
+      handle: { title: 'Create user account' } satisfies AppRouteHandle,
+    },
+    {
+      path: ':userId',
+      element: <UserAccountDetailsPage />,
+      handle: { title: 'User account' } satisfies AppRouteHandle,
     },
   ],
 }

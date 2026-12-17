@@ -68,3 +68,12 @@ export const IMPORT_VIEWER_SESSION = sessionWith(['VIEWER'], ['imports.view'])
 
 /** A hypothetical user who may view and export reports, and open no module. */
 export const REPORTS_EXPORTER_SESSION = sessionWith(['VIEWER'], ['reports.view', 'reports.export'])
+
+/** A hypothetical user who may view user accounts and nothing else (no create, reset or status changes). */
+export const USER_ACCOUNT_VIEWER_SESSION = sessionWith(['VIEWER'], ['users.view'])
+
+/** A hypothetical account manager who may view and create accounts (with employees.view) but not reset or change status. */
+export const USER_ACCOUNT_CREATOR_SESSION = sessionWith(['VIEWER'], ['users.view', 'users.create', 'employees.view'])
+
+/** A hypothetical user with users.create but without employees.view, so no employee can be chosen. */
+export const USER_CREATOR_WITHOUT_EMPLOYEES_SESSION = sessionWith(['VIEWER'], ['users.view', 'users.create'])

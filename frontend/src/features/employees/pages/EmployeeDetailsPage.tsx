@@ -1,12 +1,12 @@
 import { useState } from 'react'
-import { ArrowLeftRight, ArrowRightLeft, Pencil, UserCheck } from 'lucide-react'
+import { ArrowLeftRight, ArrowRightLeft, Pencil, UserCheck, UserPlus } from 'lucide-react'
 import { Link, useParams } from 'react-router'
 import { RecordLoadState } from '@/components/feedback/RecordLoadState'
 import { BackLink } from '@/components/layout/BackLink'
 import { PageContainer } from '@/components/layout/PageContainer'
 import { PageHeader } from '@/components/layout/PageHeader'
 import { Button } from '@/components/ui/button'
-import { ROUTE_PATHS, buildFilteredListPath } from '@/config/routePaths'
+import { MODULE_PAGE_PATHS, ROUTE_PATHS, buildFilteredListPath } from '@/config/routePaths'
 import { usePermissions } from '@/features/auth'
 import { formatPersonName } from '@/lib/formatting/personNameFormatting'
 import { PERMISSIONS } from '@/lib/permissions/permissionNames'
@@ -53,6 +53,18 @@ export function EmployeeDetailsPage() {
                     <Link to={buildFilteredListPath(ROUTE_PATHS.assignments, { employeeId: employee.id })}>
                       <ArrowLeftRight aria-hidden />
                       View assignments
+                    </Link>
+                  </Button>
+                ) : null}
+                {/* The account pages are guarded by users.view, so the link needs it as well as users.create. */}
+                {employee.status === 'ACTIVE' &&
+                !employee.user &&
+                can(PERMISSIONS.usersCreate) &&
+                can(PERMISSIONS.usersView) ? (
+                  <Button variant="outline" asChild>
+                    <Link to={buildFilteredListPath(MODULE_PAGE_PATHS.newUserAccount, { employeeId: employee.id })}>
+                      <UserPlus aria-hidden />
+                      Create user account
                     </Link>
                   </Button>
                 ) : null}

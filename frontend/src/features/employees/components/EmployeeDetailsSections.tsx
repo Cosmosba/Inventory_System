@@ -98,7 +98,14 @@ export function EmployeeDetailsSections({ employee }: { employee: EmployeeDetail
               <DetailList
                 columns={1}
                 items={[
-                  { label: 'Username', value: employee.user.username },
+                  {
+                    label: 'Username',
+                    value: relatedRecord(
+                      { id: employee.user.id, name: employee.user.username },
+                      RECORD_PATHS.userAccount,
+                      PERMISSIONS.usersView,
+                    ),
+                  },
                   {
                     label: 'Account',
                     value: employee.user.isActive ? (

@@ -39,7 +39,7 @@ describe('module registry', () => {
     expect(open).toEqual(['dashboard'])
   })
 
-  it('every module except user accounts is available in this release', () => {
+  it('every module is available in this release', () => {
     expect(ALL_MODULES.filter((entry) => entry.status === 'available').map((entry) => entry.id)).toEqual([
       'dashboard',
       'assets',
@@ -52,7 +52,9 @@ describe('module registry', () => {
       'purchasing',
       'imports',
       'reports',
+      'userAccounts',
     ])
+    expect(ALL_MODULES.filter((entry) => entry.status === 'planned')).toEqual([])
   })
 
   it('guards the available modules with their backend view permissions', () => {
@@ -65,6 +67,7 @@ describe('module registry', () => {
     expect(requirementOf('departments')).toEqual({ kind: 'all', permissions: ['departments.view'] })
     expect(requirementOf('locations')).toEqual({ kind: 'all', permissions: ['locations.view'] })
     expect(requirementOf('employees')).toEqual({ kind: 'all', permissions: ['employees.view'] })
+    expect(requirementOf('userAccounts')).toEqual({ kind: 'all', permissions: ['users.view'] })
   })
 
   it('has the expected sidebar sections', () => {

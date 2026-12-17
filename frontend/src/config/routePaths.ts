@@ -35,6 +35,7 @@ export const RECORD_PATHS = {
   purchaseEdit: (purchaseId: string) => `${ROUTE_PATHS.purchasing}/${encodeURIComponent(purchaseId)}/edit`,
   purchaseReceive: (purchaseId: string) => `${ROUTE_PATHS.purchasing}/${encodeURIComponent(purchaseId)}/receive`,
   importBatch: (batchId: string) => `${ROUTE_PATHS.imports}/${encodeURIComponent(batchId)}`,
+  userAccount: (userId: string) => `${ROUTE_PATHS.userAccounts}/${encodeURIComponent(userId)}`,
 } as const
 
 /** Pages inside a module that are not a single record's page. */
@@ -44,6 +45,8 @@ export const MODULE_PAGE_PATHS = {
   newImport: `${ROUTE_PATHS.imports}/new`,
   /** One report of the catalogue, by its id (see features/reports reportCatalogue). */
   report: (reportId: string) => `${ROUTE_PATHS.reports}/${encodeURIComponent(reportId)}`,
+  /** Create an account; `?employeeId=<id>` preselects the employee. */
+  newUserAccount: `${ROUTE_PATHS.userAccounts}/new`,
 } as const
 
 /** A list path with filters in its query string, e.g. /employees?departmentId=<id>. Empty values are left out. */
