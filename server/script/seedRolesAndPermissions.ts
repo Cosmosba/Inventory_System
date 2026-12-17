@@ -1,6 +1,19 @@
 /**
  * Seed: roles and permissions
  *
+ * ============================== HOW TO RUN ==============================
+ * WHEN:   On a new or empty database (before creating the first
+ *         administrator), or after roles/permissions were added to
+ *         src/config/rbacDefinitions.ts. Safe to run again at any time.
+ * WHERE:  A terminal in the server folder:
+ *           cd C:\Users\KHOSMOS\Documents\Projects\Inventory_system\server
+ * RUN:    npm run seed:roles
+ *         (same as: npx tsx script/seedRolesAndPermissions.ts)
+ * ASKS:   Nothing; it runs straight through.
+ * AFTER:  The ADMIN and IT_STAFF roles and all permissions exist. On a new
+ *         database, next run: npm run bootstrap:admin
+ * ========================================================================
+ *
  * Idempotent — safe to run multiple times.
  * Uses upsert so existing rows are never duplicated.
  *
@@ -25,20 +38,17 @@
  *   maintenance.view, maintenance.create, maintenance.update, maintenance.close
  *   imports.view, imports.execute
  *   reports.view, reports.export
- *
- * Run from server/:
- *   npx tsx src/scripts/seedRolesAndPermissions.ts
  */
 
 import "dotenv/config";
-import prisma from "../config/database.js";
+import prisma from "../src/config/database.js";
 
 // Permission definitions live in config/rbacDefinitions.ts so the
 // initial-admin bootstrap can verify the ADMIN role against the same list.
 import {
   ADMIN_ONLY_PERMISSIONS,
   OPERATIONAL_PERMISSIONS,
-} from "../config/rbacDefinitions.js";
+} from "../src/config/rbacDefinitions.js";
 
 // ---------------------------------------------------------------------------
 // Seed

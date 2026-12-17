@@ -1,8 +1,23 @@
 /**
  * Create the initial administrator account (one-time bootstrap).
  *
- * Run from server/ in an interactive terminal:
- *   npm run bootstrap:admin
+ * ============================== HOW TO RUN ==============================
+ * WHEN:   Once, on a new database that has no administrator yet. It refuses
+ *         if an administrator already exists. (To recover a forgotten
+ *         administrator password, use script/resetAdminPassword.ts instead.)
+ * BEFORE: Run the roles seed first: npm run seed:roles
+ * WHERE:  An interactive terminal (PowerShell, Windows Terminal or the
+ *         VS Code terminal) in the server folder:
+ *           cd C:\Users\KHOSMOS\Documents\Projects\Inventory_system\server
+ * RUN:    npm run bootstrap:admin
+ *         (no arguments: everything is typed at the prompts)
+ * ASKS:   The administrator's employee details (employee number optional,
+ *         first and last name, email) and the account username, then a
+ *         confirmation.
+ * AFTER:  A temporary password is printed ONCE. Copy it, sign in with the
+ *         new username, and choose a new password when asked. Then clear
+ *         the terminal (cls / Clear-Host).
+ * ========================================================================
  *
  * - Prompts for the administrator's employee and account details. Takes no
  *   command-line arguments and reads nothing from .env except DATABASE_URL,
@@ -12,17 +27,17 @@
  * - Generates a random temporary password, prints it ONCE, and never writes
  *   it anywhere else. The account must change it at first login.
  * - Refuses if an ADMIN already exists or the ADMIN role/permissions are not
- *   seeded. See services/initialAdminService.ts for the full guarantees.
+ *   seeded. See src/services/initialAdminService.ts for the full guarantees.
  */
 
 import "dotenv/config";
 import { createInterface } from "node:readline/promises";
-import prisma from "../config/database.js";
+import prisma from "../src/config/database.js";
 import {
   bootstrapInitialAdmin,
   initialAdminInputSchema,
   InitialAdminError,
-} from "../services/initialAdminService.js";
+} from "../src/services/initialAdminService.js";
 
 async function main(): Promise<number> {
   if (process.argv.length > 2) {

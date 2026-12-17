@@ -540,7 +540,7 @@ describe("BOOT-8 ADMIN role definitions (read-only)", () => {
 // ---------------------------------------------------------------------------
 
 describe("BOOT-9 CLI guards and attack surface", () => {
-  const script = join(SRC, "scripts", "createInitialAdmin.ts");
+  const script = join(SERVER_ROOT, "script", "createInitialAdmin.ts");
 
   function runCli(args: string[]) {
     return spawnSync(process.execPath, ["--import", "tsx", script, ...args], {
@@ -567,7 +567,7 @@ describe("BOOT-9 CLI guards and attack surface", () => {
 
   it("the npm command is registered", () => {
     const pkg = JSON.parse(readFileSync(join(SERVER_ROOT, "package.json"), "utf8"));
-    assert.equal(pkg.scripts["bootstrap:admin"], "tsx src/scripts/createInitialAdmin.ts");
+    assert.equal(pkg.scripts["bootstrap:admin"], "tsx script/createInitialAdmin.ts");
   });
 
   it("no route, controller or app module references the bootstrap service", () => {

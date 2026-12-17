@@ -2,7 +2,7 @@
  * Role and permission definitions — single source of truth.
  *
  * Consumed by:
- *   - src/scripts/seedRolesAndPermissions.ts  (writes these to the database)
+ *   - script/seedRolesAndPermissions.ts  (writes these to the database)
  *   - src/services/initialAdminService.ts     (verifies the ADMIN role holds
  *                                              every one of them before
  *                                              bootstrapping the first admin)

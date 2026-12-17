@@ -706,7 +706,7 @@ describe("[DB-LIVE] T14: isAssetTagUniqueViolation uses adapter-pg metadata path
     const { isAssetTagUniqueViolation, isSerialNumberUniqueViolation } =
       await import("../services/assetService.js");
 
-    // Simulate adapter-pg P2002 shape (verified against live DB in checkConstraints.ts)
+    // Simulate adapter-pg P2002 shape (verified against the live DB during Stage 5.7.5)
     const tagErr = {
       code: "P2002",
       meta: {

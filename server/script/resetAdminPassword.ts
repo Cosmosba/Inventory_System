@@ -3,11 +3,23 @@
  * password has been forgotten, when no other administrator can reset it in
  * the application.
  *
- * Run from server/ in an interactive terminal (PowerShell, Windows Terminal
- * or the VS Code terminal):
- *
- *   npx tsx --env-file=.env script/resetAdminPassword.ts            (reset)
- *   npx tsx --env-file=.env script/resetAdminPassword.ts --dry-run  (check only)
+ * ============================== HOW TO RUN ==============================
+ * WHEN:   An administrator has forgotten their password and no other
+ *         administrator can reset it in the application
+ *         (Administration > User accounts > Reset password).
+ * WHERE:  An interactive terminal (PowerShell, Windows Terminal or the
+ *         VS Code terminal) in the server folder:
+ *           cd C:\Users\KHOSMOS\Documents\Projects\Inventory_system\server
+ * RUN:    npx tsx --env-file=.env script/resetAdminPassword.ts
+ *         Check first without changing anything (optional):
+ *         npx tsx --env-file=.env script/resetAdminPassword.ts --dry-run
+ * ASKS:   The administrator's exact username or email (letter case
+ *         matters, e.g. "Cosby" not "cosby"), then the username again to
+ *         confirm.
+ * AFTER:  A temporary password is printed ONCE. Copy it, sign in with it,
+ *         and choose a new password when asked. The account is signed out
+ *         everywhere. Then clear the terminal (cls / Clear-Host).
+ * ========================================================================
  *
  * What it does, in one database transaction:
  * - replaces the account's password with a new random temporary password

@@ -3,7 +3,7 @@
  *
  * Creates the very first ADMIN account on a fresh installation, where the
  * normal path (POST /api/users) is unusable because it requires an existing
- * ADMIN. Invoked only from the CLI script src/scripts/createInitialAdmin.ts —
+ * ADMIN. Invoked only from the CLI script script/createInitialAdmin.ts —
  * there is deliberately NO HTTP route for this.
  *
  * Guarantees

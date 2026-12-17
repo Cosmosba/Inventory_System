@@ -9,8 +9,8 @@
     "start": "node dist/src/server.js",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test src/__tests__/**/*.test.ts",
-    "seed:roles": "tsx src/scripts/seedRolesAndPermissions.ts",
-    "bootstrap:admin": "tsx src/scripts/createInitialAdmin.ts"
+    "seed:roles": "tsx script/seedRolesAndPermissions.ts",
+    "bootstrap:admin": "tsx script/createInitialAdmin.ts"
   },
   "keywords": [],
   "author": "",
